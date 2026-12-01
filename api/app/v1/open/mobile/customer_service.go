@@ -2,9 +2,6 @@ package mobile
 
 import (
 	"net/http"
-	"os"
-	"regexp"
-	"strings"
 
 	"api-server/api/response"
 	"api-server/db/pgdb"
@@ -13,10 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const customerServiceHostEnv = "CUSTOMER_SERVICE_HTML_HOST"
-
-var customerServiceHostname = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-
+// CustomerServicePage 与 shenhua_gold 一致：/kf.html 302 跳转到后台“客服设置”保存的米多客访客链接。
 func CustomerServicePage(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
@@ -26,37 +20,20 @@ func CustomerServicePage(c *gin.Context) {
 		c.String(http.StatusServiceUnavailable, "客服暂时无法访问，请稍后重试")
 		return
 	}
-	file, err := customerservice.HTMLFromConfig(setting.Config)
+	link, err := customerservice.FromConfig(setting.Config)
 	if err != nil {
-		c.String(http.StatusInternalServerError, "客服文件配置异常")
+		c.String(http.StatusInternalServerError, "客服链接配置异常，请联系平台管理员")
 		return
 	}
-	writeCustomerServicePage(c, file)
+	writeCustomerServiceRedirect(c, link)
 }
 
-func writeCustomerServicePage(c *gin.Context, file customerservice.HTMLFile) {
-	if file.Content == "" {
-		c.String(http.StatusNotFound, "暂未发布客服页面")
+func writeCustomerServiceRedirect(c *gin.Context, link string) {
+	if link == "" {
+		c.String(http.StatusNotFound, "在线客服暂未配置")
 		return
 	}
-	htmlHost := strings.ToLower(strings.TrimSpace(os.Getenv(customerServiceHostEnv)))
-	if len(htmlHost) > 253 || !customerServiceHostname.MatchString(htmlHost) {
-		c.String(http.StatusServiceUnavailable, "客服 HTML 托管域名未配置或配置无效")
-		return
-	}
-	if !strings.EqualFold(c.Request.Host, htmlHost) {
-		http.Redirect(c.Writer, c.Request, "https://"+htmlHost+"/kf.html", http.StatusFound)
-		return
-	}
-	c.Header("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
-	c.Header("X-Frame-Options", "DENY")
-	c.Header("Cross-Origin-Opener-Policy", "same-origin")
-	if c.Request.Method == http.MethodHead {
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.Status(http.StatusOK)
-		return
-	}
-	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(file.Content))
+	c.Redirect(http.StatusFound, link)
 }
 
 func CustomerService(c *gin.Context) {

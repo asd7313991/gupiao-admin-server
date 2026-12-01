@@ -77,7 +77,7 @@ func TestPreserveURLRejectsStaleSystemSnapshot(t *testing.T) {
 		`{"links":{"customerService":""}}`,
 		`{"links":{}}`,
 	} {
-		got, err := PreserveURL(incoming, stored)
+		got, err := PreserveConfig(incoming, stored)
 		if err != nil {
 			t.Fatal(err)
 		}

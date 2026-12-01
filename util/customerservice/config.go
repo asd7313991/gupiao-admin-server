@@ -82,19 +82,23 @@ func WithURL(content, value string) (string, error) {
 	return string(result), err
 }
 
-// 系统设置页面不再编辑客服地址，避免旧页面快照覆盖客服设置页刚保存的地址。
-func PreserveURL(incoming, stored string) (string, error) {
+// 系统设置不能覆盖独立客服设置页刚保存的链接或 HTML。
+func PreserveConfig(incoming, stored string) (string, error) {
 	root, links, err := parseConfig(incoming)
 	if err != nil {
 		return "", err
 	}
-	_, currentLinks, err := parseConfig(stored)
+	currentRoot, currentLinks, err := parseConfig(stored)
 	if err != nil {
 		return "", err
 	}
 	delete(links, "customerService")
 	if value, ok := currentLinks["customerService"]; ok {
 		links["customerService"] = value
+	}
+	delete(root, HTMLConfigKey)
+	if value, ok := currentRoot[HTMLConfigKey]; ok {
+		root[HTMLConfigKey] = value
 	}
 	root["links"], err = json.Marshal(links)
 	if err != nil {

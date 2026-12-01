@@ -25,11 +25,12 @@ func GetSystemSetting(c *gin.Context) {
 		response.ReturnError(c, response.DATA_LOSS, "读取系统设置失败")
 		return
 	}
-	var config any
+	var config map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(setting.Config), &config); err != nil {
 		response.ReturnError(c, response.DATA_LOSS, "系统设置格式错误")
 		return
 	}
+	delete(config, customerservice.HTMLConfigKey)
 	response.ReturnData(c, config)
 }
 
@@ -48,7 +49,7 @@ func SaveSystemSetting(c *gin.Context) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&setting).Error; err != nil {
 			return err
 		}
-		merged, err := customerservice.PreserveURL(string(content), setting.Config)
+		merged, err := customerservice.PreserveConfig(string(content), setting.Config)
 		if err != nil {
 			return err
 		}

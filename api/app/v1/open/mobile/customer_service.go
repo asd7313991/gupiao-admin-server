@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"net/http"
+	"strings"
 
 	"api-server/api/response"
 	"api-server/db/pgdb"
@@ -9,6 +10,9 @@ import (
 	"api-server/util/customerservice"
 	"github.com/gin-gonic/gin"
 )
+
+const customerServiceHost = "zhongweijinrong.com"
+const customerServiceURL = "https://" + customerServiceHost + "/kf.html"
 
 func CustomerServicePage(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -32,15 +36,19 @@ func writeCustomerServicePage(c *gin.Context, file customerservice.HTMLFile) {
 		c.String(http.StatusNotFound, "暂未发布客服页面")
 		return
 	}
-	c.Header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-downloads; frame-ancestors 'self' https://localhost capacitor://localhost; object-src 'none'; base-uri 'none'")
-	c.Writer.Header().Del("X-Frame-Options")
+	if !strings.EqualFold(c.Request.Host, customerServiceHost) {
+		http.Redirect(c.Writer, c.Request, customerServiceURL, http.StatusFound)
+		return
+	}
+	c.Header("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+	c.Header("X-Frame-Options", "DENY")
+	c.Header("Cross-Origin-Opener-Policy", "same-origin")
 	if c.Request.Method == http.MethodHead {
 		c.Header("Content-Type", "text/html; charset=utf-8")
 		c.Status(http.StatusOK)
 		return
 	}
-	const ready = `<script>if (window.parent !== window) window.parent.postMessage('customer-service-ready', '*')</script>`
-	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(file.Content+"\n"+ready))
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(file.Content))
 }
 
 func CustomerService(c *gin.Context) {

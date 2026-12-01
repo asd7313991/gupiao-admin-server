@@ -45,7 +45,8 @@
 
 - “应用配置 → 客服设置”可上传米多客提供的 UTF-8 HTML，保存后由 `GET /api/v1/open/mobile/kf.html` 提供公开页面。各站点将 `/kf.html` 精确代理到该接口。只上传可信客服文件，不要填入工作台账号、密码或密钥。
 - HTML 保存在 `app_system_settings.config`，无需新增数据表。客服与系统设置保存均锁定同一配置行；系统设置不会覆盖已发布文件。旧版访客链接接口仍兼容，但不控制 `/kf.html`。
-- 停用文件后入口返回 404。只有独立的公开落地域名 `zhongweijinrong.com` 可直接返回原始 HTML；其他域名统一跳转到该站的 `/kf.html`。页面整页打开并禁用 iframe，使米多客能使用自己的 Cookie，而不暴露交易站或后台的登录存储；客服接待仍在米多客工作台。
+- 停用文件后入口返回 404。用后端环境变量 `CUSTOMER_SERVICE_HTML_HOST` 指定不承载登录的公开 HTTPS 域名，只填域名；由该站直接返回原始 HTML，其他站的 `/kf.html` 跳转到该站。已发布 HTML 但托管域名未配置时返回 503，不回退到任何固定域名或访客链接。
+- 页面整页打开并禁用 iframe，使米多客能使用自己的 Cookie，而不暴露交易站或后台的登录存储；客服接待仍在米多客工作台。
 - 定向验证：后端 `go test ./util/customerservice ./api/app/v1/private/admin/platform/setting ./api/app/v1/open/mobile`；会员端 `node scripts/test-customer-service.mjs`。
 
 ### 后台资金流水

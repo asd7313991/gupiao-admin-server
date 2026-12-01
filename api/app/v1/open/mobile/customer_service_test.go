@@ -13,6 +13,9 @@ import (
 
 func TestPublishedCustomerServicePage(t *testing.T) {
 	const content = "<!doctype html><title>客服</title>"
+	const customerServiceHost = "chat.example.net"
+	const customerServiceURL = "https://" + customerServiceHost + "/kf.html"
+	t.Setenv(customerServiceHostEnv, " CHAT.EXAMPLE.NET ")
 	for _, tc := range []struct {
 		method  string
 		host    string
@@ -39,6 +42,7 @@ func TestPublishedCustomerServicePage(t *testing.T) {
 		if recorder.Code != tc.status {
 			t.Fatalf("%s: got status %d, want %d", tc.method, recorder.Code, tc.status)
 		}
+
 		if tc.status == http.StatusFound {
 			if recorder.Header().Get("Location") != customerServiceURL || strings.Contains(recorder.Body.String(), content) {
 				t.Fatal("only the dedicated public host may serve the uploaded HTML")
@@ -60,5 +64,20 @@ func TestPublishedCustomerServicePage(t *testing.T) {
 		if tc.method == http.MethodGet && recorder.Body.String() != content {
 			t.Fatal("published page must contain the untouched upload")
 		}
+	}
+}
+
+func TestPublishedCustomerServiceRequiresDedicatedHost(t *testing.T) {
+	for _, host := range []string{"", "https://chat.example.net", "chat.example.net/path", "localhost"} {
+		t.Run(host, func(t *testing.T) {
+			t.Setenv(customerServiceHostEnv, host)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "https://mobile.example.test/kf.html", nil)
+			writeCustomerServicePage(c, customerservice.HTMLFile{Content: "<html></html>"})
+			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Location") != "" {
+				t.Fatal("invalid configuration must not serve or redirect to uploaded HTML")
+			}
+		})
 	}
 }

@@ -2,6 +2,8 @@ package mobile
 
 import (
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 
 	"api-server/api/response"
@@ -11,8 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const customerServiceHost = "zhongweijinrong.com"
-const customerServiceURL = "https://" + customerServiceHost + "/kf.html"
+const customerServiceHostEnv = "CUSTOMER_SERVICE_HTML_HOST"
+
+var customerServiceHostname = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func CustomerServicePage(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -36,8 +39,13 @@ func writeCustomerServicePage(c *gin.Context, file customerservice.HTMLFile) {
 		c.String(http.StatusNotFound, "暂未发布客服页面")
 		return
 	}
-	if !strings.EqualFold(c.Request.Host, customerServiceHost) {
-		http.Redirect(c.Writer, c.Request, customerServiceURL, http.StatusFound)
+	htmlHost := strings.ToLower(strings.TrimSpace(os.Getenv(customerServiceHostEnv)))
+	if len(htmlHost) > 253 || !customerServiceHostname.MatchString(htmlHost) {
+		c.String(http.StatusServiceUnavailable, "客服 HTML 托管域名未配置或配置无效")
+		return
+	}
+	if !strings.EqualFold(c.Request.Host, htmlHost) {
+		http.Redirect(c.Writer, c.Request, "https://"+htmlHost+"/kf.html", http.StatusFound)
 		return
 	}
 	c.Header("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")

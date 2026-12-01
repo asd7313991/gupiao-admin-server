@@ -43,10 +43,11 @@
 
 ### 米多客客服入口
 
-- `GET /api/v1/open/mobile/kf.html`（`HEAD` 同）与 shenhua_gold 一致：读取“应用配置 → 客服设置”保存的米多客访客链接并 302 跳转；未配置时返回 404。各站点将 `/kf.html` 精确代理到该接口。访客链接须为完整 HTTP/HTTPS 地址，不要填入工作台账号、密码或密钥。
-- 访客链接保存在 `app_system_settings.config` 的 `links.customerService`，无需新增数据表；`GET /api/v1/open/mobile/customer-service` 与 `/kf.html` 共用此配置。
-- 后台曾上传的客服 HTML 不再由 `/kf.html` 提供，环境变量 `CUSTOMER_SERVICE_HTML_HOST` 已移除。
-- 定向验证：后端 `go test ./api/app/v1/open/mobile -run TestCustomerServiceRedirect`；会员端 `node scripts/test-customer-service.mjs`。
+- `GET /api/v1/open/mobile/kf.html`（`HEAD` 同）与 shenhua_gold 一致：优先直接返回“应用配置 → 客服设置”上传的米多客 HTML（`HEAD` 只返回响应头）；未上传 HTML 时，若已保存访客链接则 302 跳转，两者都没有则返回 404。各站点将 `/kf.html` 精确代理到该接口。
+- HTML 与访客链接保存在 `app_system_settings.config`（`customerServiceHTML`、`links.customerService`），无需新增数据表；`GET /api/v1/open/mobile/customer-service` 只读取访客链接。
+- 上传的 HTML 与站点同源运行，可读取会员端的存储和 Cookie，只上传可信的米多客文件。
+- 环境变量 `CUSTOMER_SERVICE_HTML_HOST` 已移除，无需配置。
+- 定向验证：后端 `go test ./api/app/v1/open/mobile -run TestCustomerService`；会员端 `node scripts/test-customer-service.mjs`。
 
 ### 后台资金流水
 

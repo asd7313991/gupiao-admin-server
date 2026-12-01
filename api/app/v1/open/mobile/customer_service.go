@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// CustomerServicePage 与 shenhua_gold 一致：/kf.html 302 跳转到后台“客服设置”保存的米多客访客链接。
+// CustomerServicePage 与 shenhua_gold 一致：/kf.html 直接打开后台“客服设置”上传的米多客 HTML。
 func CustomerServicePage(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
@@ -20,12 +20,33 @@ func CustomerServicePage(c *gin.Context) {
 		c.String(http.StatusServiceUnavailable, "客服暂时无法访问，请稍后重试")
 		return
 	}
+	file, err := customerservice.HTMLFromConfig(setting.Config)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "客服文件配置异常")
+		return
+	}
+	if file.Content != "" {
+		writeCustomerServiceHTML(c, file.Content)
+		return
+	}
 	link, err := customerservice.FromConfig(setting.Config)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "客服链接配置异常，请联系平台管理员")
 		return
 	}
 	writeCustomerServiceRedirect(c, link)
+}
+
+func writeCustomerServiceHTML(c *gin.Context, content string) {
+	c.Header("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+	c.Header("X-Frame-Options", "DENY")
+	c.Header("Cross-Origin-Opener-Policy", "same-origin")
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", "text/html; charset=utf-8")
+		c.Status(http.StatusOK)
+		return
+	}
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(content))
 }
 
 func writeCustomerServiceRedirect(c *gin.Context, link string) {

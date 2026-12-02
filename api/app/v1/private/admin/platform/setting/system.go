@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -55,6 +56,7 @@ func SaveSystemSetting(c *gin.Context) {
 		}
 		return tx.Model(&setting).Update("config", merged).Error
 	}); err != nil {
+		zap.L().Error("保存系统设置失败", zap.Error(err))
 		response.ReturnError(c, response.DATA_LOSS, "保存系统设置失败")
 		return
 	}

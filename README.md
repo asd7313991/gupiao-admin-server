@@ -49,6 +49,12 @@
 - 环境变量 `CUSTOMER_SERVICE_HTML_HOST` 已移除，无需配置。
 - 定向验证：后端 `go test ./api/app/v1/open/mobile -run TestCustomerService`；会员端 `node scripts/test-customer-service.mjs`。
 
+### 系统设置与品牌 Logo
+
+- 系统设置读取接口返回嵌套 JSON 对象，保持数值、布尔值及时间字符串的类型，避免通用响应转换器将原始 JSON 字节转为字符串，造成页面字段空白和保存时“系统服务链接配置格式错误”。
+- Logo 上传至后端工作目录 `static/branding/`，保存系统设置后生效；部署及迁移时须保留此目录。保存系统设置仍保留独立客服设置页的链接及 HTML，不返回客服 HTML 给系统设置页面。
+- 修复只需部署后端并刷新后台页面重新读取设置，无需修改现有数据库配置。隔离数据库验证：设置 `SYSTEM_SETTING_TEST_DSN` 后执行 `go test ./api/app/v1/private/admin/platform/setting -run TestSystemSettingLogoRoundTripIntegration -count=1`，覆盖读取类型、上传、保存、重读、公开 Logo 访问及客服配置保留。
+
 ### 后台资金流水
 
 - 后台“用户管理 → 资金流水”支持表格区域纵向/横向滚动及每页20、50、100条本地分页，保留按手机号查询及最新记录优先的原接口行为。创建时间统一显示北京时间，扣款/出账显示负号、入账显示正号；详情同时保留原始记录金额便于核账，不修改历史账本或客户余额。查询失败明确提示且清除旧列表，防止将上次查询结果当成当前数据。本页修复只需更新管理后台。

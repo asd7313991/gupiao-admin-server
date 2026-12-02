@@ -26,8 +26,8 @@ func GetSystemSetting(c *gin.Context) {
 		response.ReturnError(c, response.DATA_LOSS, "读取系统设置失败")
 		return
 	}
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(setting.Config), &config); err != nil {
+	var config map[string]any
+	if err := json.Unmarshal([]byte(setting.Config), &config); err != nil || config == nil {
 		response.ReturnError(c, response.DATA_LOSS, "系统设置格式错误")
 		return
 	}

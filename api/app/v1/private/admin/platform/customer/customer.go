@@ -105,16 +105,23 @@ func isVerificationMaterial(path string) bool {
 }
 
 func List(c *gin.Context) {
+	list(c, pgdb.GetClient)
+}
+
+func list(c *gin.Context, getDB func() *gorm.DB) {
 	c.Header("Cache-Control", "no-store")
 	var query struct {
-		Phone, IDCard, Name, Group string
-		Status                     uint `form:"status"`
+		Phone  string `form:"phone"`
+		IDCard string `form:"idCard"`
+		Name   string `form:"name"`
+		Group  string `form:"group"`
+		Status uint   `form:"status"`
 	}
 	if !middleware.CheckParam(&query, c) {
 		return
 	}
 	page, pageSize := middleware.GetPage(c), middleware.GetPageSize(c)
-	db := pgdb.GetClient().Model(&system.Customer{}).Where("deleted_at IS NULL")
+	db := getDB().Model(&system.Customer{}).Where("deleted_at IS NULL")
 	if query.Phone != "" {
 		db = db.Where("phone LIKE ?", "%"+query.Phone+"%")
 	}

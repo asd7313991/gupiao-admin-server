@@ -56,6 +56,11 @@
 - 管理端 `scripts/deploy-baota.sh` 全量部署时，两次后端 `git clean` 均排除 `static/branding/`，其余未跟踪文件仍按原规则清理；`react` 模式不更新后端。首次使用前须先将服务器上的部署脚本更新为新版，避免旧脚本先删除图片。此保护不替代备份，也不能恢复此前已删除的 Logo；丢失后需恢复备份或重新上传并保存设置。
 - 修复只需部署后端并刷新后台页面重新读取设置，无需修改现有数据库配置。隔离数据库验证：设置 `SYSTEM_SETTING_TEST_DSN` 后执行 `go test ./api/app/v1/private/admin/platform/setting -run TestSystemSettingLogoRoundTripIntegration -count=1`，覆盖读取类型、上传、保存、重读、公开 Logo 访问及客服配置保留。
 
+### 后台客户列表查询
+
+- 客户列表按手机号、身份证号和姓名的任意部分进行包含匹配，多个条件同时填写时取交集；分组和状态保持精确筛选。接口使用 `phone`、`idCard`、`name`、`group`、`status` 查询参数，统计总数与分页记录应用相同条件。点击查询返回第一页，翻页保留当前条件。
+- 后台实名认证、银行卡等复用客户列表接口的页面同步生效。验证：`go test ./api/app/v1/private/admin/platform/customer -run TestCustomerListBindsPartialSearchFilters`；需更新后端与管理后台。
+
 ### 后台资金流水
 
 - 后台“用户管理 → 资金流水”支持表格区域纵向/横向滚动及每页20、50、100条本地分页，保留按手机号查询及最新记录优先的原接口行为。创建时间统一显示北京时间，扣款/出账显示负号、入账显示正号；详情同时保留原始记录金额便于核账，不修改历史账本或客户余额。查询失败明确提示且清除旧列表，防止将上次查询结果当成当前数据。本页修复只需更新管理后台。

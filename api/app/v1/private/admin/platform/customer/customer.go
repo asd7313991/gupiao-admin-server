@@ -398,10 +398,30 @@ func BatchSetStatus(c *gin.Context) {
 }
 
 func FundRecords(c *gin.Context) {
-	var records []system.CustomerFundRecord
-	db := pgdb.GetClient().Order("id DESC")
+	fundRecords(c, pgdb.GetClient())
+}
+
+type fundRecordResponse struct {
+	gorm.Model
+	CustomerID    uint    `json:"customer_id"`
+	CustomerName  string  `json:"customer_name"`
+	CustomerPhone string  `json:"customer_phone"`
+	Type          string  `json:"type"`
+	Direction     string  `json:"direction"`
+	Currency      string  `json:"currency"`
+	Amount        float64 `json:"amount"`
+	Balance       float64 `json:"balance"`
+	Remark        string  `json:"remark"`
+}
+
+func fundRecords(c *gin.Context, client *gorm.DB) {
+	var records []fundRecordResponse
+	db := client.Model(&system.CustomerFundRecord{}).
+		Select("customer_fund_records.*, COALESCE(customers.name, '') AS customer_name, COALESCE(customers.phone, '') AS customer_phone").
+		Joins("LEFT JOIN customers ON customers.id = customer_fund_records.customer_id AND customers.deleted_at IS NULL").
+		Order("customer_fund_records.id DESC")
 	if phone := c.Query("phone"); phone != "" {
-		db = db.Joins("JOIN customers ON customers.id = customer_fund_records.customer_id").Where("customers.phone LIKE ?", "%"+phone+"%")
+		db = db.Where("customers.phone LIKE ?", "%"+phone+"%")
 	}
 	if err := db.Find(&records).Error; err != nil {
 		response.ReturnError(c, response.DATA_LOSS, "查询资金流水失败")
@@ -431,10 +451,33 @@ func DeleteFundRecord(c *gin.Context) {
 }
 
 func Devices(c *gin.Context) {
-	var records []system.CustomerDevice
-	db := pgdb.GetClient().Order("id DESC")
+	devices(c, pgdb.GetClient())
+}
+
+type deviceResponse struct {
+	gorm.Model
+	CustomerID    uint   `json:"customer_id"`
+	CustomerName  string `json:"customer_name"`
+	CustomerPhone string `json:"customer_phone"`
+	DeviceType    string `json:"device_type"`
+	Brand         string `json:"brand"`
+	DeviceModel   string `json:"device_model"`
+	DeviceID      string `json:"device_id"`
+	APIBaseURL    string `json:"api_base_url"`
+	System        string `json:"system"`
+	AppVersion    string `json:"app_version"`
+	Blocked       uint   `json:"blocked"`
+	LastLogin     int64  `json:"last_login"`
+}
+
+func devices(c *gin.Context, client *gorm.DB) {
+	var records []deviceResponse
+	db := client.Model(&system.CustomerDevice{}).
+		Select("customer_devices.*, COALESCE(customers.name, '') AS customer_name, COALESCE(customers.phone, '') AS customer_phone").
+		Joins("LEFT JOIN customers ON customers.id = customer_devices.customer_id AND customers.deleted_at IS NULL").
+		Order("customer_devices.id DESC")
 	if phone := c.Query("phone"); phone != "" {
-		db = db.Joins("JOIN customers ON customers.id = customer_devices.customer_id").Where("customers.phone LIKE ?", "%"+phone+"%")
+		db = db.Where("customers.phone LIKE ?", "%"+phone+"%")
 	}
 	if err := db.Find(&records).Error; err != nil {
 		response.ReturnError(c, response.DATA_LOSS, "查询设备失败")

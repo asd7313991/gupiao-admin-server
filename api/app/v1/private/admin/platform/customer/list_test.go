@@ -1,6 +1,7 @@
 package customer
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,6 +14,84 @@ import (
 
 	"api-server/db/pgdb/system"
 )
+
+func TestCustomerBusinessListsIncludeIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, table string
+		list        func(*gin.Context, *gorm.DB)
+	}{
+		{"资金流水", "customer_fund_records", fundRecords},
+		{"设备", "customer_devices", devices},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := gorm.Open(postgres.Open("host=127.0.0.1 user=test dbname=test sslmode=disable"), &gorm.Config{
+				DryRun: true, DisableAutomaticPing: true, SkipDefaultTransaction: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sqlDB.Close() })
+			queries := 0
+			if err := db.Callback().Query().After("gorm:query").Register("test:identity", func(tx *gorm.DB) {
+				queries++
+				sql := tx.Statement.SQL.String()
+				for _, part := range []string{
+					tc.table + ".*", "LEFT JOIN customers", "customers.deleted_at IS NULL",
+					"AS customer_name", "AS customer_phone", "customers.phone LIKE",
+					tc.table + ".id DESC", `"` + tc.table + `"."deleted_at" IS NULL`,
+				} {
+					if !strings.Contains(sql, part) {
+						t.Fatalf("列表必须一次查询客户信息并保留记录筛选：缺少%s，%s", part, sql)
+					}
+				}
+				if !reflect.DeepEqual(tx.Statement.Vars, []any{"%138%"}) {
+					t.Fatalf("手机号筛选参数错误：%v", tx.Statement.Vars)
+				}
+				switch dest := tx.Statement.Dest.(type) {
+				case *[]fundRecordResponse:
+					*dest = []fundRecordResponse{{
+						Model: gorm.Model{ID: 901}, CustomerID: 42,
+						CustomerName: "测试客户", CustomerPhone: "138",
+					}}
+				case *[]deviceResponse:
+					*dest = []deviceResponse{{
+						Model: gorm.Model{ID: 901}, CustomerID: 42,
+						CustomerName: "测试客户", CustomerPhone: "138",
+					}}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/?phone=138", nil)
+			tc.list(context, db)
+			var body struct {
+				Code int `json:"code"`
+				Data []struct {
+					ID            uint   `json:"id"`
+					CustomerID    uint   `json:"customer_id"`
+					CustomerName  string `json:"customer_name"`
+					CustomerPhone string `json:"customer_phone"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if queries != 1 || body.Code != 200 || len(body.Data) != 1 {
+				t.Fatalf("列表应单次查询返回数据：%d %s", queries, recorder.Body.String())
+			}
+			record := body.Data[0]
+			if record.ID != 901 || record.CustomerID != 42 || record.CustomerName != "测试客户" || record.CustomerPhone != "138" {
+				t.Fatalf("记录ID和客户身份必须独立保留：%+v", record)
+			}
+		})
+	}
+}
 
 func TestCustomerListBindsPartialSearchFilters(t *testing.T) {
 	for _, tc := range []struct {

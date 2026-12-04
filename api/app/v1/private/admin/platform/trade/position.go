@@ -27,11 +27,66 @@ import (
 	"api-server/util/positionsettlement"
 )
 
-func ListPositions(c *gin.Context) {
-	var items []system.TradePosition
-	db := pgdb.GetClient().Where("trade_positions.position_qty > 0").Order("trade_positions.id DESC")
+type positionRecord struct {
+	system.TradePosition
+	CustomerName  string `json:"customer_name"`
+	CustomerPhone string `json:"customer_phone"`
+}
+
+type positionResponse struct {
+	gorm.Model
+	CustomerID         uint     `json:"customer_id"`
+	CustomerName       string   `json:"customer_name"`
+	CustomerPhone      string   `json:"customer_phone"`
+	QuantityBasis      uint     `json:"quantity_basis"`
+	Symbol             string   `json:"symbol"`
+	StockName          string   `json:"stock_name"`
+	Currency           string   `json:"currency"`
+	PositionQty        float64  `json:"position_qty"`
+	AvailableQty       float64  `json:"available_qty"`
+	SettlementVerified bool     `json:"settlement_verified"`
+	UnsettledQty       float64  `json:"unsettled_qty"`
+	SellableAt         int64    `json:"sellable_at"`
+	SettlementNotice   string   `json:"settlement_notice,omitempty" gorm:"-"`
+	CurrentPrice       float64  `json:"current_price"`
+	CostPrice          float64  `json:"cost_price"`
+	TotalCost          float64  `json:"total_cost"`
+	Margin             float64  `json:"margin"`
+	BaseMargin         float64  `json:"base_margin" gorm:"-"`
+	SupplementalMargin *float64 `json:"supplemental_margin"`
+	Leverage           float64  `json:"leverage"`
+	MarginCallLevel    int      `json:"margin_call_level"`
+	MarketValue        float64  `json:"market_value"`
+	ProfitLoss         float64  `json:"profit_loss"`
+	ProfitRate         float64  `json:"profit_rate"`
+	Status             uint     `json:"status"`
+	BuyAt              int64    `json:"buy_at"`
+}
+
+func positionWithIdentity(record system.TradePosition, name, phone string) positionResponse {
+	return positionResponse{
+		Model: record.Model, CustomerID: record.CustomerID, QuantityBasis: record.QuantityBasis,
+		CustomerName: name, CustomerPhone: phone,
+		Symbol: record.Symbol, StockName: record.StockName, Currency: record.Currency,
+		PositionQty: record.PositionQty, AvailableQty: record.AvailableQty,
+		SettlementVerified: record.SettlementVerified, UnsettledQty: record.UnsettledQty,
+		SellableAt: record.SellableAt, SettlementNotice: record.SettlementNotice,
+		CurrentPrice: record.CurrentPrice, CostPrice: record.CostPrice, TotalCost: record.TotalCost,
+		Margin: record.Margin, BaseMargin: record.BaseMargin, SupplementalMargin: record.SupplementalMargin,
+		Leverage: record.Leverage, MarginCallLevel: record.MarginCallLevel,
+		MarketValue: record.MarketValue, ProfitLoss: record.ProfitLoss, ProfitRate: record.ProfitRate,
+		Status: record.Status, BuyAt: record.BuyAt,
+	}
+}
+
+func queryPositions(c *gin.Context, client *gorm.DB) ([]positionRecord, error) {
+	var records []positionRecord
+	db := client.Model(&system.TradePosition{}).
+		Select("trade_positions.*, COALESCE(customers.name, '') AS customer_name, COALESCE(customers.phone, '') AS customer_phone").
+		Joins("LEFT JOIN customers ON customers.id = trade_positions.customer_id AND customers.deleted_at IS NULL").
+		Where("trade_positions.position_qty > 0").Order("trade_positions.id DESC")
 	if phone := c.Query("phone"); phone != "" {
-		db = db.Joins("JOIN customers ON customers.id = trade_positions.customer_id").Where("customers.phone LIKE ?", "%"+phone+"%")
+		db = db.Where("customers.phone LIKE ?", "%"+phone+"%")
 	}
 	if symbol := c.Query("symbol"); symbol != "" {
 		db = db.Where("symbol LIKE ?", "%"+symbol+"%")
@@ -40,11 +95,21 @@ func ListPositions(c *gin.Context) {
 		db = db.Where("stock_name LIKE ?", "%"+name+"%")
 	}
 	if status := c.Query("status"); status != "" {
-		db = db.Where("status = ?", status)
+		db = db.Where("trade_positions.status = ?", status)
 	}
-	if err := db.Find(&items).Error; err != nil {
+	err := db.Find(&records).Error
+	return records, err
+}
+
+func ListPositions(c *gin.Context) {
+	records, err := queryPositions(c, pgdb.GetClient())
+	if err != nil {
 		response.ReturnError(c, response.DATA_LOSS, "查询持仓失败")
 		return
+	}
+	items := make([]system.TradePosition, len(records))
+	for index := range records {
+		items[index] = records[index].TradePosition
 	}
 	if err := positionsettlement.AutoReconcileLegacyPositions(pgdb.GetClient(), items, time.Now()); err != nil {
 		response.ReturnError(c, response.DATA_LOSS, "自动核对持仓交收失败")
@@ -55,6 +120,7 @@ func ListPositions(c *gin.Context) {
 		response.ReturnError(c, response.UNAVAILABLE, "读取实时持仓行情失败，请稍后重试")
 		return
 	}
+	result := make([]positionResponse, len(items))
 	for index := range items {
 		items[index].AvailableQty, items[index].SettlementNotice = positionsettlement.Preview(items[index], time.Now())
 		_, supplemental := positionbasis.MarginParts(items[index])
@@ -62,8 +128,9 @@ func ListPositions(c *gin.Context) {
 		if price, exists := livePrices[items[index].Symbol]; exists {
 			refreshPositionMarketValues(&items[index], price)
 		}
+		result[index] = positionWithIdentity(items[index], records[index].CustomerName, records[index].CustomerPhone)
 	}
-	response.ReturnData(c, items)
+	response.ReturnData(c, result)
 }
 
 func fetchLivePositionPrices(positions []system.TradePosition) (map[string]float64, error) {

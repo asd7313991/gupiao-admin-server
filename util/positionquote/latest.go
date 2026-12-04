@@ -23,6 +23,22 @@ func FetchLatest(ctx context.Context, client *http.Client, tencentURL, eastmoney
 }
 
 func FetchAvailable(ctx context.Context, client *http.Client, tencentURL, eastmoneyURL string, symbols []string, now time.Time) (map[string]Quote, error) {
+	return fetchAvailable(ctx, client, tencentURL, eastmoneyURL, symbols, now, false)
+}
+
+func FetchDisplayAvailable(ctx context.Context, client *http.Client, tencentURL, eastmoneyURL string, symbols []string, now time.Time) (map[string]Quote, error) {
+	return fetchAvailable(ctx, client, tencentURL, eastmoneyURL, symbols, now, true)
+}
+
+func FetchDisplayLatest(ctx context.Context, client *http.Client, tencentURL, eastmoneyURL string, symbols []string, now time.Time) (map[string]Quote, error) {
+	quotes, err := FetchDisplayAvailable(ctx, client, tencentURL, eastmoneyURL, symbols, now)
+	if err != nil {
+		return nil, err
+	}
+	return quotes, nil
+}
+
+func fetchAvailable(ctx context.Context, client *http.Client, tencentURL, eastmoneyURL string, symbols []string, now time.Time, display bool) (map[string]Quote, error) {
 	requestSymbols := make([]string, 0, len(symbols))
 	seen := make(map[string]bool)
 	var missing []error
@@ -59,6 +75,16 @@ func FetchAvailable(ctx context.Context, client *http.Client, tencentURL, eastmo
 			body, tencentErr = fetchTencentBody(ctx, client, tencentURL, tencentCodes)
 			if tencentErr == nil {
 				tencent, tencentErr = parseAvailable(string(body), requested, now)
+				if display {
+					for _, symbol := range batch {
+						if _, exists := tencent[symbol]; exists {
+							continue
+						}
+						if reference, err := PreopenReference(string(body), symbol, now); err == nil {
+							tencent[symbol] = reference
+						}
+					}
+				}
 			}
 		}()
 		go func() {
@@ -83,6 +109,11 @@ func FetchAvailable(ctx context.Context, client *http.Client, tencentURL, eastmo
 			if best.Price <= 0 || best.At <= 0 {
 				missing = append(missing, fmt.Errorf("%s 没有通过时效检查的持仓报价，请稍后刷新", symbol))
 				continue
+			}
+			if display && best.CloseReferenceDate == "" {
+				if reference, err := ClosingReference(symbol, best, now); err == nil {
+					best = reference
+				}
 			}
 			quotes[symbol] = best
 		}

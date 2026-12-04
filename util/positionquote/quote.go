@@ -16,9 +16,10 @@ import (
 )
 
 type Quote struct {
-	Price  float64
-	At     int64
-	Source string
+	CloseReferenceDate string
+	Price              float64
+	At                 int64
+	Source             string
 }
 
 func Symbol(symbol string) string {

@@ -131,8 +131,26 @@ func TestValueCustomerPositionHK(t *testing.T) {
 		if view.ProfitLoss != tc.profit || view.MarketValue != tc.value || view.CurrentPrice != tc.price || view.Currency != "HKD" || view.Leverage != 1 || view.QuoteSource != "eastmoney" || view.QuoteAt != 1792725540 {
 			t.Fatalf("港股应按新报价进行独立港币全额估值：%+v", view)
 		}
+
 		if item != before {
 			t.Fatal("港股只读估值不得改变成本、持仓或历史盈亏")
 		}
+	}
+}
+
+func TestClosingReferencePositionValuation(t *testing.T) {
+	item := system.TradePosition{Symbol: "002384.SZ", Currency: "CNY", QuantityBasis: 1, PositionQty: 1000,
+		CostPrice: 10, TotalCost: 10000, Margin: 2000, Leverage: 5}
+	rows, complete := availablePositionViews([]system.TradePosition{item}, map[string]positionquote.Quote{
+		item.Symbol: {Price: 11, At: 1796342400, Source: "tencent", CloseReferenceDate: "2026-12-03"},
+	})
+	if !complete || len(rows) != 1 || rows[0].Valuation == nil {
+		t.Fatal("有效收盘参考应可用于盘前只读估值")
+	}
+	view := rows[0].Valuation
+	if view.CloseReferenceDate != "2026-12-03" || view.CurrentPrice != 11 ||
+		view.ProfitLoss != 1000 || view.MarketValue != 11000 || view.Margin != 2000 ||
+		item.CurrentPrice != 0 || item.MarketValue != 0 {
+		t.Fatalf("须保留参考日期，且不能修改账本和盈亏计算规则：%+v", view)
 	}
 }

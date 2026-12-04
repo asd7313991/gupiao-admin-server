@@ -21,6 +21,20 @@
 
 ## 通用说明
 
+### 移动端盘前收盘参考
+
+北京时间09:15前，移动端证券详情、`/open/mobile/trade/positions` 和
+`/open/mobile/trade/position-valuations` 的只读估值可返回
+`close_reference_date`（格式 `YYYY-MM-DD`），表示使用上一交易日的收盘参考。
+该字段位于证券详情或估值对象中；`last_price` / `current_price` 为参考价，
+`quote_at` 保留数据源原始时间，不伪造为今日成交时间。
+仅有昨收字段时，详情的 `snapshot_validated` 仍为 `false`，不能作为完整今日快照。
+
+前端须标明日期及“非实时”，不拼接今日开高低、涨幅和分时图，不将参考价用于成交。
+09:15起停止专用兜底；港股及成交、保证金风控接口不使用此兜底。
+上一交易日复用现有A股交收日历（当前维护2026年）；未知日期或缺少有效收盘数据时仍明确报错，
+不任意沿用更早价格。来源、代码、价格有效性及原始日期须校验。
+
 ### 请求格式
 - Content-Type: `application/json`
 - 字符编码: `UTF-8`

@@ -96,6 +96,24 @@ func TestAStockDetailNoTrades(t *testing.T) {
 	}
 }
 
+func TestAStockDisplayDetailPreopenReference(t *testing.T) {
+	item, now, fields := detailSnapshotFixture()
+	now = time.Date(now.Year(), now.Month(), now.Day(), 9, 14, 59, 0, now.Location())
+	fields[3], fields[4], fields[30] = "0", "105.43", "20261027090000"
+	body := `v_sz002384="` + strings.Join(fields, "~") + `";`
+	view, err := parseAStockDisplayDetail(body, item, now)
+	if err != nil || view.LastPrice != 105.43 || view.CloseReferenceDate != "2026-10-26" ||
+		view.SnapshotValidated || view.Open != 0 || view.High != 0 || view.Low != 0 || view.Volume != 0 {
+		t.Fatalf("盘前参考不能拼接旧开高低或冒充完整快照：%+v %v", view, err)
+	}
+	if _, err := parseAStockDetailSnapshot(body, item, now); err == nil {
+		t.Fatal("严格快照解析仍应拒绝盘前不完整数据")
+	}
+	if _, err := parseAStockDisplayDetail(body, item, now.Add(time.Second)); err == nil {
+		t.Fatal("9:15时不可继续返回盘前参考兜底")
+	}
+}
+
 func TestLiveAStockDetailSnapshot(t *testing.T) {
 	if os.Getenv("DETAIL_QUOTE_LIVE_TEST") != "1" {
 		t.Skip("未启用公开行情只读验证")

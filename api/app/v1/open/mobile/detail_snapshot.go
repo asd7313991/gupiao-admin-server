@@ -23,6 +23,28 @@ func parseAStockDetailSnapshot(body string, item system.StockSecurity, now time.
 	return view, err
 }
 
+func parseAStockDisplayDetail(body string, item system.StockSecurity, now time.Time) (securityDetailView, error) {
+	view, err := parseAStockDetailSnapshot(body, item, now)
+	if err == nil {
+		if reference, referenceErr := positionquote.ClosingReference(item.Symbol,
+			positionquote.Quote{Price: view.LastPrice, At: view.QuoteAt, Source: view.Source}, now); referenceErr == nil {
+			view.CloseReferenceDate = reference.CloseReferenceDate
+		}
+		return view, nil
+	}
+	reference, referenceErr := positionquote.PreopenReference(body, item.Symbol, now)
+	if referenceErr != nil {
+		return securityDetailView{}, err
+	}
+	return securityDetailView{
+		ID: item.ID, Code: item.Code, Symbol: item.Symbol, Name: item.Name, Market: item.Market,
+		Exchange: item.Exchange, Board: item.Board, LastPrice: reference.Price,
+		Source: reference.Source, QuoteAt: reference.At, UpdatedAt: now.Unix(),
+		CloseReferenceDate: reference.CloseReferenceDate,
+		SyncWarning:        stock.PriorityWarning(item.Symbol),
+	}, nil
+}
+
 func parseHongKongDetailSnapshot(body string, item system.StockSecurity, now time.Time) (securityDetailView, []string, error) {
 	if !isHongKongSecurity(item) || positionquote.Symbol(item.Symbol) == "" {
 		return securityDetailView{}, nil, fmt.Errorf("港股证券代码无效")

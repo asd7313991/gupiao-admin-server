@@ -136,6 +136,7 @@ func TestLatestAStockSelectsValidSourceWithoutOldPriceFallback(t *testing.T) {
 				} else {
 					fmt.Fprintf(w, `{"rc":0,"data":{"diff":[{"f12":"002384","f13":0,"f2":112.3,"f3":0,"f5":100,"f6":11230,"f124":%d}]}}`, clock(tc.eastmoneyAt).Unix())
 				}
+
 			}))
 			defer server.Close()
 			quotes, err := FetchLatest(context.Background(), server.Client(), server.URL+"/tencent?q=", server.URL+"/eastmoney", []string{"002384.SZ"}, now)
@@ -147,5 +148,71 @@ func TestLatestAStockSelectsValidSourceWithoutOldPriceFallback(t *testing.T) {
 				t.Fatalf("A股主备切换错误：%v，%v", quotes, err)
 			}
 		})
+	}
+}
+
+func TestPreopenReference(t *testing.T) {
+	for _, tc := range []struct {
+		name, now, at, price, previous, date string
+		valid                                bool
+	}{
+		{"昨日收盘取现价而非前日收盘", "2026-10-23 09:14:59", "20261022150000", "105.43", "99", "2026-10-22", true},
+		{"今日盘前重置取昨收", "2026-10-23 09:14:59", "20261023090000", "0", "105.43", "2026-10-22", true},
+		{"周一显示周五", "2026-10-26 09:00:00", "20261023150000", "105.43", "99", "2026-10-23", true},
+		{"国庆后显示节前收盘", "2026-10-08 09:00:00", "20260930150000", "105.43", "99", "2026-09-30", true},
+		{"915截止", "2026-10-23 09:15:00", "20261023090000", "0", "105.43", "", false},
+		{"盘中不兜底", "2026-10-23 10:00:00", "20261023090000", "0", "105.43", "", false},
+		{"不是最终收盘", "2026-10-23 09:00:00", "20261022145959", "105.43", "99", "", false},
+		{"不能多退一个交易日", "2026-10-23 09:00:00", "20261021150000", "105.43", "99", "", false},
+		{"不能接受未来时间", "2026-10-23 09:00:00", "20261023090100", "0", "105.43", "", false},
+		{"无昨收不能补零", "2026-10-23 09:00:00", "20261023085900", "0", "0", "", false},
+		{"无效昨收", "2026-10-23 09:00:00", "20261023085900", "0", "NaN", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := make([]string, 33)
+			fields[2], fields[3], fields[4], fields[30] = "002384", tc.price, tc.previous, tc.at
+			body := `v_sz002384="` + strings.Join(fields, "~") + `";`
+			quote, err := PreopenReference(body, "002384.SZ", clock(tc.now))
+			if (err == nil) != tc.valid {
+				t.Fatalf("quote=%+v err=%v", quote, err)
+			}
+			if tc.valid && (quote.Price != 105.43 || quote.CloseReferenceDate != tc.date ||
+				quote.Source != "tencent" || quote.At <= 0) {
+				t.Fatalf("收盘价格、日期和来源不一致：%+v", quote)
+			}
+			for _, bad := range []string{body + body, strings.Replace(body, "~002384~", "~002385~", 1)} {
+				if _, err := PreopenReference(bad, "002384.SZ", clock(tc.now)); err == nil {
+					t.Fatal("重复或错误股票的收盘数据不能展示")
+				}
+			}
+		})
+	}
+}
+
+func TestDisplayPreopenReferenceDoesNotChangeTradingQuotes(t *testing.T) {
+	fields := make([]string, 33)
+	fields[2], fields[3], fields[4], fields[30] = "002384", "0", "105.43", "20261023090000"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tencent" {
+			fmt.Fprint(w, `v_sz002384="`+strings.Join(fields, "~")+`";`)
+			return
+		}
+		fmt.Fprint(w, `{"rc":0,"data":{"diff":[]}}`)
+	}))
+	defer server.Close()
+	symbols := []string{"002384.SZ"}
+	now := clock("2026-10-23 09:14:59")
+	quotes, err := FetchDisplayLatest(context.Background(), server.Client(), server.URL+"/tencent?q=", server.URL+"/eastmoney", symbols, now)
+	if err != nil || quotes["002384.SZ"].Price != 105.43 || quotes["002384.SZ"].CloseReferenceDate != "2026-10-22" {
+		t.Fatalf("盘前展示应有明确收盘参考：%+v %v", quotes, err)
+	}
+	if _, err := FetchLatest(context.Background(), server.Client(), server.URL+"/tencent?q=", server.URL+"/eastmoney", symbols, now); err == nil {
+		t.Fatal("只读参考兜底不得扩展到成交和风控行情")
+	}
+	if _, err := FetchDisplayLatest(context.Background(), server.Client(), server.URL+"/tencent?q=", server.URL+"/eastmoney", symbols, clock("2026-10-23 09:15:00")); err == nil {
+		t.Fatal("9:15起不得继续使用盘前参考兜底")
+	}
+	if _, err := PreopenReference("", "00700.HK", now); err == nil {
+		t.Fatal("港股不能套用A股收盘参考")
 	}
 }

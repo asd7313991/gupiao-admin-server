@@ -46,30 +46,31 @@ type securityView struct {
 }
 
 type securityDetailView struct {
-	Currency          string  `json:"currency,omitempty"`
-	LotSize           float64 `json:"lot_size,omitempty"`
-	SecurityKind      string  `json:"security_kind,omitempty"`
-	SnapshotValidated bool    `json:"snapshot_validated"`
-	SyncWarning       string  `json:"sync_warning,omitempty"`
-	ID                uint    `json:"id"`
-	Code              string  `json:"code"`
-	Symbol            string  `json:"symbol"`
-	Market            string  `json:"market"`
-	Name              string  `json:"name"`
-	Exchange          string  `json:"exchange"`
-	Board             string  `json:"board"`
-	LastPrice         float64 `json:"last_price"`
-	ChangeRate        float64 `json:"change_rate"`
-	Volume            float64 `json:"volume"`
-	Amount            float64 `json:"amount"`
-	Turnover          float64 `json:"turnover"`
-	Source            string  `json:"source"`
-	QuoteAt           int64   `json:"quote_at"`
-	UpdatedAt         int64   `json:"updated_at"`
-	Open              float64 `json:"open"`
-	High              float64 `json:"high"`
-	Low               float64 `json:"low"`
-	PrevClose         float64 `json:"prev_close"`
+	CloseReferenceDate string  `json:"close_reference_date,omitempty"`
+	Currency           string  `json:"currency,omitempty"`
+	LotSize            float64 `json:"lot_size,omitempty"`
+	SecurityKind       string  `json:"security_kind,omitempty"`
+	SnapshotValidated  bool    `json:"snapshot_validated"`
+	SyncWarning        string  `json:"sync_warning,omitempty"`
+	ID                 uint    `json:"id"`
+	Code               string  `json:"code"`
+	Symbol             string  `json:"symbol"`
+	Market             string  `json:"market"`
+	Name               string  `json:"name"`
+	Exchange           string  `json:"exchange"`
+	Board              string  `json:"board"`
+	LastPrice          float64 `json:"last_price"`
+	ChangeRate         float64 `json:"change_rate"`
+	Volume             float64 `json:"volume"`
+	Amount             float64 `json:"amount"`
+	Turnover           float64 `json:"turnover"`
+	Source             string  `json:"source"`
+	QuoteAt            int64   `json:"quote_at"`
+	UpdatedAt          int64   `json:"updated_at"`
+	Open               float64 `json:"open"`
+	High               float64 `json:"high"`
+	Low                float64 `json:"low"`
+	PrevClose          float64 `json:"prev_close"`
 }
 
 type kLinePoint struct {
@@ -227,7 +228,7 @@ func SecurityDetail(c *gin.Context) {
 		if isHongKongSecurity(item) {
 			detail, _, err = parseHongKongDetailSnapshot(body, item, time.Now())
 		} else {
-			detail, err = parseAStockDetailSnapshot(body, item, time.Now())
+			detail, err = parseAStockDisplayDetail(body, item, time.Now())
 		}
 	}
 	if err != nil {

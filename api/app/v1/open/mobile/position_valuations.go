@@ -182,7 +182,7 @@ func ListCustomerPositionValuations(c *gin.Context) {
 	for _, item := range items {
 		symbols = append(symbols, item.Symbol)
 	}
-	quotes, err := positionquote.FetchAvailable(c.Request.Context(), &http.Client{Timeout: 8 * time.Second},
+	quotes, err := positionquote.FetchDisplayAvailable(c.Request.Context(), &http.Client{Timeout: 8 * time.Second},
 		"https://qt.gtimg.cn/q=", hkquote.EastmoneyURL, symbols, time.Now())
 	if c.Request.Context().Err() != nil {
 		response.ReturnError(c, response.UNAVAILABLE, "持仓估值请求已中断")

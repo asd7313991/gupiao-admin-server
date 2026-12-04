@@ -37,6 +37,23 @@ func TestNextTradingDay(t *testing.T) {
 	}
 }
 
+func TestPreviousTradingDay(t *testing.T) {
+	for _, test := range []struct{ now, want string }{
+		{"2026-12-04 09:00:00", "2026-12-03"},
+		{"2026-11-23 09:00:00", "2026-11-20"},
+		{"2026-10-08 09:00:00", "2026-09-30"},
+		{"2026-02-24 09:00:00", "2026-02-13"},
+	} {
+		got, err := PreviousTradingDay(moment(t, test.now).UTC())
+		if err != nil || got.Format(time.DateOnly) != test.want {
+			t.Fatalf("%s: got %v, err %v", test.now, got, err)
+		}
+	}
+	if _, err := PreviousTradingDay(moment(t, "2027-01-05 09:00:00")); err == nil {
+		t.Fatal("未知年份不能猜测上一交易日")
+	}
+}
+
 func TestBuysSettleWithoutUnlockingSellOrderFreeze(t *testing.T) {
 	friday := moment(t, "2026-11-20 10:00:00")
 	p := system.TradePosition{Symbol: "600103.SH", SettlementVerified: true, PositionQty: 1000, AvailableQty: 700}

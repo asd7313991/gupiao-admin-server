@@ -45,6 +45,24 @@ func NextTradingDay(bought time.Time) (time.Time, error) {
 	}
 }
 
+func PreviousTradingDay(now time.Time) (time.Time, error) {
+	now = now.In(Location)
+	day := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, Location)
+	for {
+		if day.Year() != 2026 {
+			return time.Time{}, fmt.Errorf("A股%d年交易日历尚未维护，不能确定收盘参考日期", day.Year())
+		}
+		next, err := NextTradingDay(day.AddDate(0, 0, -1))
+		if err != nil {
+			return time.Time{}, err
+		}
+		if next.Equal(day) {
+			return day, nil
+		}
+		day = day.AddDate(0, 0, -1)
+	}
+}
+
 func validQuantity(q float64) bool {
 	return !math.IsNaN(q) && !math.IsInf(q, 0) && q >= 0
 }

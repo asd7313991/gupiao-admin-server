@@ -103,6 +103,7 @@ type orderResult struct {
 }
 
 type tradePositionView struct {
+	CloseReferenceDate string  `json:"close_reference_date,omitempty"`
 	SettlementNotice   string  `json:"settlement_notice,omitempty"`
 	QuantityBasis      uint    `json:"quantity_basis"`
 	QuoteSource        string  `json:"quote_source"`
@@ -215,7 +216,7 @@ func ListCustomerPositions(c *gin.Context) {
 	for _, item := range items {
 		symbols = append(symbols, item.Symbol)
 	}
-	quotes, err := positionquote.FetchLatest(c.Request.Context(), &http.Client{Timeout: 8 * time.Second}, "https://qt.gtimg.cn/q=", hkquote.EastmoneyURL, symbols, time.Now())
+	quotes, err := positionquote.FetchDisplayLatest(c.Request.Context(), &http.Client{Timeout: 8 * time.Second}, "https://qt.gtimg.cn/q=", hkquote.EastmoneyURL, symbols, time.Now())
 	if err != nil {
 		zap.L().Warn("持仓估值行情不可用", zap.Uint("customer_id", customerID), zap.Error(err))
 		response.ReturnError(c, response.UNAVAILABLE, "持仓估值暂不可用："+err.Error())
@@ -237,7 +238,7 @@ func valueCustomerPosition(item system.TradePosition, quote positionquote.Quote)
 	item.Margin = margin
 	base, supplemental := positionbasis.MarginParts(item)
 	item.AvailableQty, item.SettlementNotice = positionsettlement.Preview(item, time.Now())
-	return tradePositionView{SettlementNotice: item.SettlementNotice, QuantityBasis: item.QuantityBasis, QuoteSource: quote.Source, QuoteAt: quote.At, Currency: item.Currency, ID: item.ID, Symbol: item.Symbol, StockName: item.StockName, PositionQty: item.PositionQty, AvailableQty: item.AvailableQty, CurrentPrice: quote.Price, CostPrice: item.CostPrice, TotalCost: item.TotalCost, Margin: margin, BaseMargin: base, SupplementalMargin: supplemental, Leverage: leverage, MarketValue: marketValue, ProfitLoss: profitLoss, ProfitRate: profitRate}
+	return tradePositionView{CloseReferenceDate: quote.CloseReferenceDate, SettlementNotice: item.SettlementNotice, QuantityBasis: item.QuantityBasis, QuoteSource: quote.Source, QuoteAt: quote.At, Currency: item.Currency, ID: item.ID, Symbol: item.Symbol, StockName: item.StockName, PositionQty: item.PositionQty, AvailableQty: item.AvailableQty, CurrentPrice: quote.Price, CostPrice: item.CostPrice, TotalCost: item.TotalCost, Margin: margin, BaseMargin: base, SupplementalMargin: supplemental, Leverage: leverage, MarketValue: marketValue, ProfitLoss: profitLoss, ProfitRate: profitRate}
 }
 
 func ListCustomerTradeRecords(c *gin.Context) {

@@ -94,6 +94,7 @@ func registerPlatformRoutes(group *gin.RouterGroup) {
 	customerGroup.PUT("/password", customer.UpdatePassword)
 	customerGroup.PUT("/bank", customer.UpdateBank)
 	customerGroup.PUT("/verification/review", customer.ReviewVerification)
+	customerGroup.POST("/verification/material", customer.UploadVerificationMaterial)
 	customerGroup.PUT("/verification/review/batch", customer.BatchReviewVerification)
 	customerGroup.PUT("/status/batch", customer.BatchSetStatus)
 	customerGroup.GET("/fund-records", customer.FundRecords)

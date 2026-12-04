@@ -53,6 +53,7 @@
 
 - 系统设置读取接口返回嵌套 JSON 对象，保持数值、布尔值及时间字符串的类型，避免通用响应转换器将原始 JSON 字节转为字符串，造成页面字段空白和保存时“系统服务链接配置格式错误”。
 - Logo 上传至后端工作目录 `static/branding/`，保存系统设置后生效；部署及迁移时须保留此目录。保存系统设置仍保留独立客服设置页的链接及 HTML，不返回客服 HTML 给系统设置页面。
+- 管理端 `scripts/deploy-baota.sh` 全量部署时，两次后端 `git clean` 均排除 `static/branding/`，其余未跟踪文件仍按原规则清理；`react` 模式不更新后端。首次使用前须先将服务器上的部署脚本更新为新版，避免旧脚本先删除图片。此保护不替代备份，也不能恢复此前已删除的 Logo；丢失后需恢复备份或重新上传并保存设置。
 - 修复只需部署后端并刷新后台页面重新读取设置，无需修改现有数据库配置。隔离数据库验证：设置 `SYSTEM_SETTING_TEST_DSN` 后执行 `go test ./api/app/v1/private/admin/platform/setting -run TestSystemSettingLogoRoundTripIntegration -count=1`，覆盖读取类型、上传、保存、重读、公开 Logo 访问及客服配置保留。
 
 ### 后台资金流水
@@ -138,6 +139,9 @@
 - 移动端新提交或重新提交实名认证时，身份证正反面和正脸照片为必填。浏览器经授权使用同源MediaPipe模型检查单脸、大致正脸和尺寸，用户确认后上传到本系统私有目录，不调用第三方人脸服务；历史认证视频仍可查看，不再要求重复录制。
 - 正脸上传须携带 `kind=face` 和 `consent=true`，仅接受有效JPEG/PNG，最大2MB、单边160至4096像素且总像素不超过1200万；服务端重编码为JPEG去除原始元数据。`verification_face_at` 记录接收照片的服务端时间，不是活体或身份核验时间。
 - 用户自行提交进入待审核状态，仍检查身份证正反面和真实可读的正脸照片，不用历史视频替代。后台受管理员权限保护的单个、批量人工通过不要求上传照片或完成人脸采集，可以直接记录通过状态和审核备注；客户列表直接返回已存储的审核状态，不因缺少材料降级为未认证。
+- 后台客户列表及实名认证列表的“上传认证照片”、两处详情底部同名按钮共用上传窗口，保留客户姓名、手机号和身份证号，不再显示授权勾选或要求上传前勾选。管理员可直接补传或替换身份证正面、背面（JPEG/PNG，每张不超过8MB）及正脸照片（沿用2MB与尺寸校验）。上传成功立即保存至现有私有认证目录、重置为未认证并清除旧审核备注与云端核验编号；不改变资金、账户启禁状态，也不调用云端人脸服务。移动端本人正脸采集的授权确认保持不变。
+- 原有照片计入完整性；三张齐全且本次至少上传成功一张后才显示“提交并通过审核”。点击后需再次确认人工核对，服务端复核文件存在、正脸可读并在写入时核对材料引用未变更，再记录已认证及备注。失败不标记通过，关闭窗口不撤销已上传照片。原有无需照片的“人工通过”及批量通过保持不变。
+- 此次无需新增数据库字段；需同时更新Go后端及管理后台，不是只部署会员React前端。验证：`go test ./api/app/v1/private/admin/platform/customer ./api/app/v1/open/mobile ./util/verificationmaterial`，管理端执行 `npm run build`；认证目录继续沿用 `VERIFICATION_STORAGE_DIR` 持久化与备份。
 - 旧 `/verification/face/start`、`/verification/face/confirm` 接口明确返回前置条件错误，不再调用云端或自动设为认证通过。此功能不做人证比对、专业活体或防照片/录播认证。
 - 不批量修改历史认证状态，也不自动撤销已通过认证的客户。前台各认证入口以服务端审核结果为准，后台人工通过后无须补传材料；用户主动重新提交时仍执行完整材料校验并重新进入待审核状态。人工通过不是自动人证核验，不改变账户启用、资金密码、银行卡和交易的其他限制。
 - 部署先运行现有 `--migrate`，自动新增 `customers.verification_face`、`verification_face_at`，再更新后台及客户端。私有认证目录必须备份并禁止静态公开；使用HTTPS开启摄像头。不要修改历史成本、持仓或余额。
@@ -217,6 +221,7 @@ docker-compose -f docker/docker-compose.yml up -d
 ## 宝塔更新时的磁盘读写优化
 
 管理端仓库的 `scripts/deploy-baota.sh` 与 `scripts/build-mobile.sh` 需一起同步。
+管理端 `.gitattributes` 将所有 `.sh` 固定为 LF（Linux 换行），避免 Windows 自动换行或宝塔上传后出现 `set: pipefail: invalid option name`。已有服务器脚本若使用 CRLF（Windows 换行），先执行 `sed -i 's/\r$//' /www/wwwroot/gupiao-admin/scripts/deploy-baota.sh /www/wwwroot/gupiao-admin/scripts/build-mobile.sh`，再使用 `bash` 执行部署；不要改用 `sh` 或删除 `pipefail`。
 更新时后端、后台前端镜像依次构建，不并行争抢磁盘，继续使用 Docker 构建缓存；
 移动端仅在依赖清单、锁文件、包管理配置、Node.js/包管理器版本或宿主机/容器环境变化时重装依赖，
 每次仍执行 lint（代码检查）和生产构建。安装失败不保存复用标记；无锁文件时不直接复用。

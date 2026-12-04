@@ -21,6 +21,14 @@
 
 ## 通用说明
 
+### 后台补传实名认证照片
+
+- `POST /private/admin/platform/customer/verification/material` 沿用后台客户管理的管理员权限，使用 `multipart/form-data`，字段为 `id`（客户ID）、`kind`（`front` / `back` / `face`）、`file`。后台不再展示授权勾选，也不要求 `consent` 字段；移动端本人正脸采集的授权确认规则不变。
+- 身份证仅接受真实可解码的JPEG/PNG，单张不超过8MB、最长边12000像素、总像素2400万；正脸沿用不超过2MB、单边160～4096像素且总像素1200万的限制，重编码为JPEG，不代表活体或人证比对。
+- 成功返回更新后的客户对象及认证照片预览，不返回私有磁盘路径。每次上传独立保存，将 `verified` 重置为2，清空审核备注及旧核验编号；正脸另记录接收时间。失败不替换已有引用，新文件记录保存失败时清理新文件。旧文件不随替换即时删除，以免破坏并发读取；认证目录须统一备份、受控维护，不能静态公开。
+- `PUT /private/admin/platform/customer/verification/review` 新增可选布尔字段 `require_materials`。新窗口提交 `{id, verified:1, remark, require_materials:true}` 时，服务端必须验证三张文件可用及正脸有效，原子写入时核对材料引用，变更或缺失返回前置条件错误。不传此字段的原有单个/批量人工审核规则不变。
+- 前端在三张齐全且本次至少上传成功一张后显示“提交并通过审核”，不会因上传成功而自动审核。无新增数据库字段。
+
 ### 移动端盘前收盘参考
 
 北京时间09:15前，移动端证券详情、`/open/mobile/trade/positions` 和

@@ -299,9 +299,10 @@ func ReviewVerification(c *gin.Context) {
 
 func reviewVerification(c *gin.Context, getDB func() *gorm.DB) {
 	var input struct {
-		ID       uint   `json:"id"`
-		Verified uint   `json:"verified"`
-		Remark   string `json:"remark"`
+		ID               uint   `json:"id"`
+		Verified         uint   `json:"verified"`
+		Remark           string `json:"remark"`
+		RequireMaterials bool   `json:"require_materials"`
 	}
 	if !middleware.CheckParam(&input, c) || input.ID == 0 || (input.Verified != 1 && input.Verified != 3) {
 		response.ReturnError(c, response.INVALID_ARGUMENT, "审核参数无效")
@@ -312,15 +313,29 @@ func reviewVerification(c *gin.Context, getDB func() *gorm.DB) {
 		return
 	}
 	db := getDB()
+	update := db.Model(&system.Customer{}).Where("id = ?", input.ID)
 	if input.Verified == system.StatusEnabled {
 		var customer system.Customer
 		if err := db.First(&customer, input.ID).Error; err != nil {
 			response.ReturnError(c, response.NOT_FOUND, "客户不存在")
 			return
 		}
+		if input.RequireMaterials {
+			if err := checkVerificationPhotos(customer); err != nil {
+				response.ReturnError(c, response.FAILED_PRECONDITION, err.Error())
+				return
+			}
+			update = update.Where("id_card_front = ? AND id_card_back = ? AND verification_face = ?",
+				customer.IDCardFront, customer.IDCardBack, customer.VerificationFace)
+		}
 	}
-	if err := db.Model(&system.Customer{}).Where("id = ?", input.ID).Updates(map[string]any{"verified": input.Verified, "verification_remark": input.Remark}).Error; err != nil {
+	result := update.Updates(map[string]any{"verified": input.Verified, "verification_remark": input.Remark})
+	if result.Error != nil {
 		response.ReturnError(c, response.DATA_LOSS, "认证审核失败")
+		return
+	}
+	if input.RequireMaterials && result.RowsAffected == 0 {
+		response.ReturnError(c, response.FAILED_PRECONDITION, "认证材料已变更，请刷新后重新核对并提交")
 		return
 	}
 	response.ReturnData(c, nil)

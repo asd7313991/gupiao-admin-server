@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,6 +219,14 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 	if untouched.Leverage != 1 || untouched.Margin != 15787.45 {
 		t.Fatal("新增规则不能自动修改已有1倍持仓")
 	}
+	var tradesBeforeEdit []system.TradeRecord
+	var fundsBeforeEdit []system.CustomerFundRecord
+	if err := db.Order("id").Find(&tradesBeforeEdit).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Order("id").Find(&fundsBeforeEdit).Error; err != nil {
+		t.Fatal(err)
+	}
 	code, saved := save(http.MethodPut, untouched)
 	if code != 200 || saved.Leverage != 1 || saved.Margin != 15787.45 {
 		t.Fatal("仅编辑已有持仓不能自动改成5倍")
@@ -288,6 +298,17 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 			t.Fatal("每次新增或合并生成一笔成交和资金流水，编辑不新增流水", count, err)
 		}
 	}
+	var tradesAfterEdit []system.TradeRecord
+	var fundsAfterEdit []system.CustomerFundRecord
+	if err := db.Order("id").Find(&tradesAfterEdit).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Order("id").Find(&fundsAfterEdit).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(tradesBeforeEdit, tradesAfterEdit) || !reflect.DeepEqual(fundsBeforeEdit, fundsAfterEdit) {
+		t.Fatal("普通编辑不应添加来源备注、改写成交或生成客户资金流水")
+	}
 
 	t.Run("余额不足及流水失败全部回滚", func(t *testing.T) {
 		var before system.Customer
@@ -304,7 +325,7 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 		if err := db.Model(&customer).Update("balance", before.Balance).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Exec("ALTER TABLE trade_records ADD CONSTRAINT reject_manual_buy CHECK (remark <> '后台新增持仓买入') NOT VALID").Error; err != nil {
+		if err := db.Exec("ALTER TABLE trade_records ADD CONSTRAINT reject_manual_buy CHECK (direction <> '买入') NOT VALID").Error; err != nil {
 			t.Fatal(err)
 		}
 		code, _ := save(http.MethodPost, input)
@@ -365,6 +386,16 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 		if buy.TradeAt != buyAt || buy.QuantityBasis != positionbasis.Actual || buy.Leverage != 5 {
 			t.Fatal("买入记录应保留实际股数、孖展及填写的买入时间", buy)
 		}
+		var flow system.CustomerFundRecord
+		if err := db.Where("customer_id = ?", account.ID).First(&flow).Error; err != nil {
+			t.Fatal(err)
+		}
+		if buy.Remark != "买入成交" || flow.Type != "买入成交" || strings.Contains(flow.Remark, "后台") ||
+			strings.Contains(flow.Remark, "移动端") || flow.Direction != "扣款" || flow.Currency != "CNY" {
+			t.Fatal("客户成交和资金记录应使用正常买入表述，不标记操作端来源", buy.Remark, flow.Type, flow.Remark)
+		}
+		near(flow.Amount, 2057)
+		near(flow.Balance, 2943)
 		router.POST("/close", ForceClosePosition)
 		closePosition := func() int {
 			body := fmt.Sprintf(`{"id":%d}`, position.ID)
@@ -385,7 +416,7 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 		if err := db.Create(&order).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Exec("ALTER TABLE customer_fund_records ADD CONSTRAINT reject_manual_close CHECK (type <> '后台强平')").Error; err != nil {
+		if err := db.Exec("ALTER TABLE customer_fund_records ADD CONSTRAINT reject_manual_close CHECK (type <> '卖出成交')").Error; err != nil {
 			t.Fatal(err)
 		}
 		code = closePosition()
@@ -427,6 +458,17 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 		}
 		near(*sell.RealizedProfit, 634.46)
 		near(*sell.RealizedCost, 10260)
+		var closeFlow system.CustomerFundRecord
+		if err := db.Where("customer_id = ? AND id > ?", account.ID, flow.ID).First(&closeFlow).Error; err != nil {
+			t.Fatal(err)
+		}
+		if sell.Remark != "卖出成交" || closeFlow.Type != "卖出成交" ||
+			strings.Contains(closeFlow.Remark, "后台") || strings.Contains(closeFlow.Remark, "强平") ||
+			strings.Contains(closeFlow.Remark, "移动端") {
+			t.Fatal("客户可见平仓记录应使用正常卖出表述", sell.Remark, closeFlow.Type, closeFlow.Remark)
+		}
+		near(closeFlow.Amount, 2686.46)
+		near(closeFlow.Balance, 5629.46)
 		for _, model := range []any{&system.TradeRecord{}, &system.CustomerFundRecord{}} {
 			var count int64
 			if err := db.Model(model).Where("customer_id = ?", account.ID).Count(&count).Error; err != nil || count != 2 {

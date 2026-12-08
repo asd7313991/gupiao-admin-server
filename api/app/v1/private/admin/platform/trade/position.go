@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 	"gorm.io/gorm"
@@ -336,6 +337,7 @@ func SavePosition(c *gin.Context) {
 			return
 		}
 		var rejection string
+		var tradeRecordID uint
 		err := pgdb.GetClient().Transaction(func(tx *gorm.DB) error {
 			var lockedCustomer system.Customer
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedCustomer, input.CustomerID).Error; err != nil {
@@ -360,13 +362,14 @@ func SavePosition(c *gin.Context) {
 				QuantityBasis: input.QuantityBasis, Leverage: input.Leverage, Direction: "买入",
 				TradePrice: input.CostPrice, Quantity: input.PositionQty, Amount: fees.Amount,
 				Commission: fees.Commission, StampDuty: fees.StampDuty, TransferFee: fees.TransferFee,
-				TradeAt: input.BuyAt, Remark: "后台新增持仓买入",
+				TradeAt: input.BuyAt, Remark: "买入成交",
 			}
 			if err := tx.Create(&record).Error; err != nil {
 				return err
 			}
+			tradeRecordID = record.ID
 			if err := tx.Create(&system.CustomerFundRecord{
-				CustomerID: input.CustomerID, Type: "后台持仓买入", Direction: "扣款", Currency: "CNY",
+				CustomerID: input.CustomerID, Type: "买入成交", Direction: "扣款", Currency: "CNY",
 				Amount: debit, Balance: lockedCustomer.Balance,
 				Remark: fmt.Sprintf("%s %s 买入 %.0f 股；本金 %.2f，佣金 %.2f，印花税 %.2f，过户费 %.2f；成交记录 %d",
 					input.StockName, input.Symbol, input.PositionQty, input.Margin, fees.Commission, fees.StampDuty, fees.TransferFee, record.ID),
@@ -410,6 +413,9 @@ func SavePosition(c *gin.Context) {
 			response.ReturnError(c, response.DATA_LOSS, "新增持仓失败")
 			return
 		}
+		zap.L().Info("买入成交", zap.String("source", "admin_position"),
+			zap.Uint("operator_id", middleware.GetCurrentUserID(c)), zap.Uint("customer_id", input.CustomerID),
+			zap.Uint("position_id", input.ID), zap.Uint("trade_record_id", tradeRecordID))
 	} else {
 		var rejection string
 		err := pgdb.GetClient().Transaction(func(tx *gorm.DB) error {
@@ -496,6 +502,9 @@ func SavePosition(c *gin.Context) {
 			response.ReturnError(c, response.DATA_LOSS, "修改持仓失败")
 			return
 		}
+		zap.L().Info("持仓调整", zap.String("source", "admin_position"),
+			zap.Uint("operator_id", middleware.GetCurrentUserID(c)), zap.Uint("customer_id", input.CustomerID),
+			zap.Uint("position_id", input.ID))
 	}
 	response.ReturnData(c, input.TradePosition)
 }
@@ -673,6 +682,7 @@ func ForceClosePosition(c *gin.Context) {
 		BalanceAfter float64 `json:"balance_after"`
 	}
 	var rejection string
+	var tradeRecordID uint
 	err := pgdb.GetClient().Transaction(func(tx *gorm.DB) error {
 		var snapshot system.TradePosition
 		if err := tx.Select("id", "customer_id").First(&snapshot, input.ID).Error; err != nil {
@@ -738,20 +748,21 @@ func ForceClosePosition(c *gin.Context) {
 		}
 		record := system.TradeRecord{QuantityBasis: position.QuantityBasis, Leverage: positionbasis.Leverage(position), CustomerID: customer.ID, Symbol: position.Symbol, StockName: position.StockName, Currency: position.Currency, Direction: "卖出", TradePrice: price, Quantity: quantity, Amount: amount,
 			Commission: fees.Commission, StampDuty: fees.StampDuty, TransferFee: fees.TransferFee,
-			Remark: "后台按当前价格强平（已扣交易费用）", TradeAt: closedAt}
+			Remark: "卖出成交", TradeAt: closedAt}
 		cost := position.TotalCost
 		record.RealizedProfit, record.RealizedCost = &realized, &cost
 		if err := tx.Create(&record).Error; err != nil {
 			return err
 		}
+		tradeRecordID = record.ID
 		fundDirection := "入账"
 		fundAmount := settlement
 		if fundAmount < 0 {
 			fundDirection = "出账"
 			fundAmount = -fundAmount
 		}
-		if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "后台强平", Direction: fundDirection, Currency: position.Currency, Amount: roundPositionMoney(fundAmount), Balance: *balance,
-			Remark: fmt.Sprintf("%s %s 按当前价 %.4f 强平 %.0f 股；佣金 %.2f，印花税 %.2f，其他费 %.2f；成交记录 %d",
+		if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "卖出成交", Direction: fundDirection, Currency: position.Currency, Amount: roundPositionMoney(fundAmount), Balance: *balance,
+			Remark: fmt.Sprintf("%s %s 按当前价 %.4f 卖出 %.0f 股；佣金 %.2f，印花税 %.2f，其他费 %.2f；成交记录 %d",
 				position.StockName, position.Symbol, price, quantity, fees.Commission, fees.StampDuty, fees.TransferFee, record.ID)}).Error; err != nil {
 			return err
 		}
@@ -783,6 +794,9 @@ func ForceClosePosition(c *gin.Context) {
 		response.ReturnError(c, response.DATA_LOSS, "强平失败，请稍后重试")
 		return
 	}
+	zap.L().Info("卖出成交", zap.String("source", "admin_position"),
+		zap.Uint("operator_id", middleware.GetCurrentUserID(c)), zap.Uint("customer_id", result.CustomerID),
+		zap.Uint("position_id", result.ID), zap.Uint("trade_record_id", tradeRecordID))
 	response.ReturnData(c, result)
 }
 

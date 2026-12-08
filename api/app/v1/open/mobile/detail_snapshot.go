@@ -24,7 +24,11 @@ func parseAStockDetailSnapshot(body string, item system.StockSecurity, now time.
 }
 
 func parseAStockDisplayDetail(body string, item system.StockSecurity, now time.Time) (securityDetailView, error) {
-	view, err := parseAStockDetailSnapshot(body, item, now)
+	code := positionquote.Symbol(item.Symbol)
+	if code == "" || isHongKongSecurity(item) {
+		return securityDetailView{}, fmt.Errorf("A股证券代码无效")
+	}
+	view, _, err := parseDetailCandidateForDisplay(body, item, code, now, true)
 	if err == nil {
 		if reference, referenceErr := positionquote.ClosingReference(item.Symbol,
 			positionquote.Quote{Price: view.LastPrice, At: view.QuoteAt, Source: view.Source}, now); referenceErr == nil {
@@ -69,6 +73,10 @@ func parseHongKongDetailSnapshot(body string, item system.StockSecurity, now tim
 }
 
 func parseDetailCandidate(body string, item system.StockSecurity, code string, now time.Time) (securityDetailView, []string, error) {
+	return parseDetailCandidateForDisplay(body, item, code, now, false)
+}
+
+func parseDetailCandidateForDisplay(body string, item system.StockSecurity, code string, now time.Time, display bool) (securityDetailView, []string, error) {
 	quotes, err := positionquote.Parse(body, map[string]string{code: item.Symbol}, now)
 	if err != nil {
 		return securityDetailView{}, nil, err
@@ -101,10 +109,18 @@ func parseDetailCandidate(body string, item system.StockSecurity, code string, n
 		math.Abs((quote.Price-previous)/previous*100-values[32]) > 0.011 {
 		return securityDetailView{}, nil, fmt.Errorf("昨收、价格和涨跌幅不一致")
 	}
-	// 无成交时源端可能返回全零开高低，保留零表示尚无有效成交价，不补造价格。
+	// 集合竞价参考价可能不同于昨收，但尚无正式成交的开高低；仅供展示。
 	noTrades := open == 0 && high == 0 && low == 0 && values[6] == 0 && values[37] == 0
+	current := now.In(time.FixedZone("UTC+8", 8*3600))
+	quoted := time.Unix(quote.At, 0).In(current.Location())
+	minute, quotedMinute := current.Hour()*60+current.Minute(), quoted.Hour()*60+quoted.Minute()
+	auctionReference := display && !isHongKongSecurity(item) && noTrades &&
+		current.Weekday() != time.Saturday && current.Weekday() != time.Sunday &&
+		minute >= 9*60+15 && minute < 9*60+30 &&
+		quoted.Format(time.DateOnly) == current.Format(time.DateOnly) &&
+		quotedMinute >= 9*60+15 && quotedMinute < 9*60+30 && quote.At <= now.Unix()
 	if noTrades {
-		if math.Abs(quote.Price-previous) > 0.001 {
+		if !auctionReference && math.Abs(quote.Price-previous) > 0.001 {
 			return securityDetailView{}, nil, fmt.Errorf("无成交报价与昨收不一致")
 		}
 	} else if low <= 0 || open <= 0 || high < low ||
@@ -122,7 +138,7 @@ func parseDetailCandidate(body string, item system.StockSecurity, code string, n
 	}
 	return securityDetailView{
 		Currency: metadata.Currency, LotSize: metadata.LotSize, SecurityKind: metadata.Kind,
-		SnapshotValidated: true, SyncWarning: stock.PriorityWarning(item.Symbol),
+		SnapshotValidated: !auctionReference, AuctionReference: auctionReference, SyncWarning: stock.PriorityWarning(item.Symbol),
 		ID: item.ID, Code: item.Code, Symbol: item.Symbol, Name: item.Name, Market: item.Market,
 		Exchange: item.Exchange, Board: item.Board, LastPrice: quote.Price, PrevClose: previous,
 		Open: open, High: high, Low: low, ChangeRate: values[32], Volume: values[6],

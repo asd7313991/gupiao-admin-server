@@ -47,6 +47,7 @@ type securityView struct {
 
 type securityDetailView struct {
 	CloseReferenceDate string  `json:"close_reference_date,omitempty"`
+	AuctionReference   bool    `json:"auction_reference,omitempty"`
 	Currency           string  `json:"currency,omitempty"`
 	LotSize            float64 `json:"lot_size,omitempty"`
 	SecurityKind       string  `json:"security_kind,omitempty"`

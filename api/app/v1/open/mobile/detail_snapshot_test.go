@@ -96,6 +96,72 @@ func TestAStockDetailNoTrades(t *testing.T) {
 	}
 }
 
+func TestAStockOpeningAuctionDisplayReference(t *testing.T) {
+	item, _, fields := detailSnapshotFixture()
+	fields[3], fields[4], fields[31], fields[32] = "77.23", "80.58", "-3.35", "-4.16"
+	for _, index := range []int{5, 6, 33, 34, 37, 38} {
+		fields[index] = "0"
+	}
+	for _, clock := range []string{"09:15:00", "09:22:00", "09:24:59", "09:25:00", "09:29:59"} {
+		t.Run(clock, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339, "2026-12-07T"+clock+"+08:00")
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := append([]string(nil), fields...)
+			current[30] = now.Format("20060102150405")
+			body := `v_sz002384="` + strings.Join(current, "~") + `";`
+			view, err := parseAStockDisplayDetail(body, item, now)
+			if err != nil || !view.AuctionReference || view.SnapshotValidated || view.CloseReferenceDate != "" ||
+				view.LastPrice != 77.23 || view.PrevClose != 80.58 || view.ChangeRate != -4.16 ||
+				view.Open != 0 || view.High != 0 || view.Low != 0 || view.Volume != 0 || view.Amount != 0 ||
+				view.QuoteAt != now.Unix() || view.Source != "tencent" {
+				t.Fatalf("竞价价应独立展示，不能冒充正式成交或拼接开高低：%+v %v", view, err)
+			}
+			if _, err := parseAStockDetailSnapshot(body, item, now); err == nil {
+				t.Fatal("严格快照校验不得因展示参考而放宽")
+			}
+		})
+	}
+	now := time.Date(2026, 12, 7, 9, 22, 0, 0, time.FixedZone("UTC+8", 8*3600))
+	fields[30] = "20261207092159"
+	for _, tc := range []struct {
+		name  string
+		index int
+		value string
+	}{
+		{"价格损坏", 3, "NaN"},
+		{"涨幅错误", 32, "9.99"},
+		{"昨收错误", 4, "81.00"},
+		{"缺失成交额", 37, ""},
+		{"时间未进入竞价", 30, "20261207091459"},
+		{"旧交易日报价", 30, "20261204150000"},
+		{"未来报价", 30, "20261207092230"},
+		{"不完整开高低", 33, "77.23"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := append([]string(nil), fields...)
+			bad[tc.index] = tc.value
+			if _, err := parseAStockDisplayDetail(`v_sz002384="`+strings.Join(bad, "~")+`";`, item, now); err == nil {
+				t.Fatal("竞价参考仍须拒绝无效、过期或不一致字段")
+			}
+		})
+	}
+	body := `v_sz002384="` + strings.Join(fields, "~") + `";`
+	if _, err := parseAStockDisplayDetail(body+body, item, now); err == nil {
+		t.Fatal("重复竞价报价必须拒绝")
+	}
+	if _, err := parseAStockDisplayDetail(body, item, now.Add(8*time.Minute)); err == nil {
+		t.Fatal("09:30后不能继续以竞价参考绕过完整快照校验")
+	}
+	_, _, normal := detailSnapshotFixture()
+	normal[30] = "20261207093000"
+	view, err := parseAStockDisplayDetail(`v_sz002384="`+strings.Join(normal, "~")+`";`, item, now.Add(8*time.Minute))
+	if err != nil || !view.SnapshotValidated || view.AuctionReference {
+		t.Fatalf("正式成交快照就绪后应恢复正常展示：%+v %v", view, err)
+	}
+}
+
 func TestAStockDisplayDetailPreopenReference(t *testing.T) {
 	item, now, fields := detailSnapshotFixture()
 	now = time.Date(now.Year(), now.Month(), now.Day(), 9, 14, 59, 0, now.Location())

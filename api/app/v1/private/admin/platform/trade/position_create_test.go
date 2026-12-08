@@ -53,7 +53,10 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	if err := db.AutoMigrate(&system.Customer{}, &system.StockSecurity{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.LimitOrder{}, &system.PositionSettlementReview{}); err != nil {
+	if err := db.AutoMigrate(&system.Customer{}, &system.StockSecurity{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.LimitOrder{}, &system.PositionSettlementReview{}, &system.AppSystemSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&system.AppSystemSetting{Config: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	customer := system.Customer{Phone: "19900000001", Balance: 100000, FrozenBalance: 100, HKDBalance: 20000}
@@ -275,13 +278,227 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 	if err := db.First(&after, customer.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if after.Balance != customer.Balance || after.FrozenBalance != customer.FrozenBalance || after.HKDBalance != customer.HKDBalance {
-		t.Fatal("本次修复不能改变客户余额或冻结")
+	near(after.Balance, customer.Balance-5*(3157.49+5))
+	if after.FrozenBalance != customer.FrozenBalance || after.HKDBalance != customer.HKDBalance {
+		t.Fatal("A股新增不能改变冻结资金或港币余额")
 	}
 	for _, model := range []any{&system.TradeRecord{}, &system.CustomerFundRecord{}} {
 		var count int64
-		if err := db.Model(model).Count(&count).Error; err != nil || count != 0 {
-			t.Fatal("手工持仓仍不应生成成交或资金流水")
+		if err := db.Model(model).Count(&count).Error; err != nil || count != 5 {
+			t.Fatal("每次新增或合并生成一笔成交和资金流水，编辑不新增流水", count, err)
 		}
 	}
+
+	t.Run("余额不足及流水失败全部回滚", func(t *testing.T) {
+		var before system.Customer
+		if err := db.First(&before, customer.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&customer).Update("balance", 3157.49).Error; err != nil {
+			t.Fatal(err)
+		}
+		input := map[string]any{"phone": customer.Phone, "symbol": "001317.SZ", "cost_price": 52.45, "position_qty": 301}
+		if code, _ := save(http.MethodPost, input); code != 400 {
+			t.Fatal("余额只够本金但不足手续费时必须拒绝", code)
+		}
+		if err := db.Model(&customer).Update("balance", before.Balance).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("ALTER TABLE trade_records ADD CONSTRAINT reject_manual_buy CHECK (remark <> '后台新增持仓买入') NOT VALID").Error; err != nil {
+			t.Fatal(err)
+		}
+		code, _ := save(http.MethodPost, input)
+		if err := db.Exec("ALTER TABLE trade_records DROP CONSTRAINT reject_manual_buy").Error; err != nil {
+			t.Fatal(err)
+		}
+		if code == 200 {
+			t.Fatal("成交记录失败不能扣款或新增持仓")
+		}
+		var actual system.Customer
+		if err := db.First(&actual, customer.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(actual.Balance, before.Balance)
+		var position system.TradePosition
+		if err := db.First(&position, merged.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(position.PositionQty, merged.PositionQty)
+		for _, model := range []any{&system.TradeRecord{}, &system.CustomerFundRecord{}} {
+			var count int64
+			if err := db.Model(model).Count(&count).Error; err != nil || count != 5 {
+				t.Fatal("失败请求不得遗留成交或资金流水", count, err)
+			}
+		}
+	})
+
+	t.Run("新增和平仓按正常费用守恒且不可重复结算", func(t *testing.T) {
+		account := system.Customer{Phone: "19900000002", Balance: 5000, HKDBalance: 20000}
+		security := system.StockSecurity{Code: "000890", Symbol: "000890.SZ", Name: "账务测试", LastPrice: 5.74}
+		if err := db.Create(&account).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&security).Error; err != nil {
+			t.Fatal(err)
+		}
+		buyAt := time.Now().AddDate(0, 0, -10).Unix()
+		code, position := save(http.MethodPost, map[string]any{
+			"phone": account.Phone, "symbol": security.Symbol, "cost_price": 5.4, "position_qty": 1900, "buy_at": buyAt,
+		})
+		if code != 200 {
+			t.Fatal("新增失败", code)
+		}
+		var actual system.Customer
+		if err := db.First(&actual, account.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(actual.Balance, 2943)
+		near(position.Margin, 2052)
+		near(position.ProfitLoss, 646)
+		near(actual.Balance+position.Margin+position.ProfitLoss, 5641)
+		var buy system.TradeRecord
+		if err := db.Where("customer_id = ? AND direction = ?", account.ID, "买入").First(&buy).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(buy.Amount, 10260)
+		near(buy.Commission, 5)
+		if buy.TradeAt != buyAt || buy.QuantityBasis != positionbasis.Actual || buy.Leverage != 5 {
+			t.Fatal("买入记录应保留实际股数、孖展及填写的买入时间", buy)
+		}
+		router.POST("/close", ForceClosePosition)
+		closePosition := func() int {
+			body := fmt.Sprintf(`{"id":%d}`, position.ID)
+			request := httptest.NewRequest(http.MethodPost, "/close", bytes.NewBufferString(body))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			var envelope struct {
+				Code int `json:"code"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			return envelope.Code
+		}
+		// 先制造资金流水写入失败，验证此前保存的成交和撤单也会回滚。
+		order := system.LimitOrder{CustomerID: account.ID, Symbol: position.Symbol, Direction: "卖出", Status: "pending", Quantity: 100, FrozenQuantity: 100}
+		if err := db.Create(&order).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("ALTER TABLE customer_fund_records ADD CONSTRAINT reject_manual_close CHECK (type <> '后台强平')").Error; err != nil {
+			t.Fatal(err)
+		}
+		code = closePosition()
+		if err := db.Exec("ALTER TABLE customer_fund_records DROP CONSTRAINT reject_manual_close").Error; err != nil {
+			t.Fatal(err)
+		}
+		if code == 200 {
+			t.Fatal("流水失败不能返回平仓成功")
+		}
+		if err := db.First(&actual, account.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(actual.Balance, 2943)
+		if err := db.First(&order, order.ID).Error; err != nil || order.Status != "pending" {
+			t.Fatal("平仓失败应回滚撤单", order, err)
+		}
+		if code := closePosition(); code != 200 {
+			t.Fatal("平仓失败", code)
+		}
+		if code := closePosition(); code != 400 {
+			t.Fatal("重复平仓必须拒绝", code)
+		}
+		if err := db.First(&actual, account.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(actual.Balance, 5629.46)
+		near(actual.HKDBalance, 20000)
+		near(actual.TotalProfit, 634.46)
+		var sell system.TradeRecord
+		if err := db.Where("customer_id = ? AND direction = ?", account.ID, "卖出").First(&sell).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(sell.Amount, 10906)
+		near(sell.Commission, 5)
+		near(sell.StampDuty, 5.45)
+		near(sell.TransferFee, 1.09)
+		if sell.RealizedProfit == nil || sell.RealizedCost == nil {
+			t.Fatal("卖出必须保存已实现盈亏及成本")
+		}
+		near(*sell.RealizedProfit, 634.46)
+		near(*sell.RealizedCost, 10260)
+		for _, model := range []any{&system.TradeRecord{}, &system.CustomerFundRecord{}} {
+			var count int64
+			if err := db.Model(model).Where("customer_id = ?", account.ID).Count(&count).Error; err != nil || count != 2 {
+				t.Fatal("买入、平仓各一笔流水，失败及重复请求不得留额外流水", count, err)
+			}
+		}
+		if err := db.First(&position, position.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if position.PositionQty != 0 || position.Margin != 0 || position.Status != system.StatusDisabled {
+			t.Fatal("平仓后不能遗留持仓本金", position)
+		}
+	})
+
+	t.Run("配置费率生效且港股平仓只结算港币", func(t *testing.T) {
+		var setting system.AppSystemSetting
+		if err := db.First(&setting).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&setting).Update("config", `{"trade":{"buyCommission":0.01,"minCommission":0},"hkTrade":{"commission":0.002,"minCommission":0}}`).Error; err != nil {
+			t.Fatal(err)
+		}
+		account := system.Customer{Phone: "19900000003", Balance: 5000, HKDBalance: 2000}
+		if err := db.Create(&account).Error; err != nil {
+			t.Fatal(err)
+		}
+		code, _ := save(http.MethodPost, map[string]any{
+			"phone": account.Phone, "symbol": "001317.SZ", "cost_price": 10, "position_qty": 100,
+		})
+		if code != 200 {
+			t.Fatal("自定义费率买入失败", code)
+		}
+		var actual system.Customer
+		if err := db.First(&actual, account.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(actual.Balance, 4790)
+		position := system.TradePosition{
+			CustomerID: account.ID, Symbol: "09889.HK", Currency: "HKD", StockName: "港币账务测试",
+			QuantityBasis: positionbasis.Actual, Leverage: 5, PositionQty: 1000, AvailableQty: 1000,
+			SettlementVerified: true, CostPrice: 2, TotalCost: 2000, Margin: 400,
+			Status: system.StatusEnabled, BuyAt: time.Now().AddDate(0, 0, -10).Unix(),
+		}
+		if err := db.Create(&position).Error; err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/close", bytes.NewBufferString(fmt.Sprintf(`{"id":%d}`, position.ID)))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		var envelope struct {
+			Code int `json:"code"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil || envelope.Code != 200 {
+			t.Fatal("港股平仓失败", recorder.Body.String(), err)
+		}
+		if err := db.First(&actual, account.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(actual.Balance, 4790)
+		// 现价3、1000股，返400本金及1000毛盈利，扣6佣金、3印花税、0.38其他费。
+		near(actual.HKDBalance, 3390.62)
+		var record system.TradeRecord
+		if err := db.Where("customer_id = ? AND currency = ?", account.ID, "HKD").First(&record).Error; err != nil {
+			t.Fatal(err)
+		}
+		near(record.Commission, 6)
+		near(record.StampDuty, 3)
+		near(record.TransferFee, 0.38)
+		if record.RealizedProfit == nil {
+			t.Fatal("港股平仓须保存净盈亏")
+		}
+		near(*record.RealizedProfit, 990.62)
+	})
 }

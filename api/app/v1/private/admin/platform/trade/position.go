@@ -25,6 +25,7 @@ import (
 	"api-server/db/pgdb/system"
 	"api-server/util/positionbasis"
 	"api-server/util/positionsettlement"
+	"api-server/util/tradefees"
 )
 
 type positionRecord struct {
@@ -250,6 +251,12 @@ func SavePosition(c *gin.Context) {
 		return
 	}
 	if input.ID == 0 {
+		if input.PositionQty <= 0 || math.IsNaN(input.PositionQty) || math.IsInf(input.PositionQty, 0) ||
+			math.Trunc(input.PositionQty) != input.PositionQty || input.CostPrice <= 0 ||
+			math.IsNaN(input.CostPrice) || math.IsInf(input.CostPrice, 0) {
+			response.ReturnError(c, response.INVALID_ARGUMENT, "持仓股数须为正整数，每股成本须为有效正数")
+			return
+		}
 		phone := strings.TrimSpace(input.Phone)
 		if phone == "" {
 			response.ReturnError(c, response.INVALID_ARGUMENT, "手机号为必填项")
@@ -302,9 +309,15 @@ func SavePosition(c *gin.Context) {
 	}
 	if input.ID == 0 {
 		input.QuantityBasis = positionbasis.Actual
+		input.TotalCost = roundPositionMoney(input.TotalCost)
+		input.Status = system.StatusEnabled
 	}
 	if input.ID == 0 {
 		input.TradePosition.Margin = positionbasis.BuyMargin(input.TotalCost, input.Leverage, input.QuantityBasis)
+		if input.Margin <= 0 || math.IsNaN(input.TotalCost) || math.IsInf(input.TotalCost, 0) {
+			response.ReturnError(c, response.INVALID_ARGUMENT, "买入本金或总成本无效，请核对股数和每股成本")
+			return
+		}
 	}
 	if input.ID == 0 {
 		positionbasis.SetSupplementalMargin(&input.TradePosition, 0)
@@ -326,6 +339,38 @@ func SavePosition(c *gin.Context) {
 		err := pgdb.GetClient().Transaction(func(tx *gorm.DB) error {
 			var lockedCustomer system.Customer
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedCustomer, input.CustomerID).Error; err != nil {
+				return err
+			}
+			security := system.StockSecurity{Symbol: input.Symbol, LastPrice: input.CostPrice}
+			fees, err := configuredPositionFees(tx, security, input.PositionQty, "买入")
+			if err != nil {
+				return err
+			}
+			debit := roundPositionMoney(input.Margin + fees.Total)
+			if lockedCustomer.Balance < debit {
+				rejection = fmt.Sprintf("余额不足，新增持仓需本金及费用 %.2f 元，还需 %.2f 元", debit, debit-lockedCustomer.Balance)
+				return errors.New(rejection)
+			}
+			lockedCustomer.Balance = roundPositionMoney(lockedCustomer.Balance - debit)
+			if err := tx.Save(&lockedCustomer).Error; err != nil {
+				return err
+			}
+			record := system.TradeRecord{
+				CustomerID: input.CustomerID, Symbol: input.Symbol, StockName: input.StockName, Currency: "CNY",
+				QuantityBasis: input.QuantityBasis, Leverage: input.Leverage, Direction: "买入",
+				TradePrice: input.CostPrice, Quantity: input.PositionQty, Amount: fees.Amount,
+				Commission: fees.Commission, StampDuty: fees.StampDuty, TransferFee: fees.TransferFee,
+				TradeAt: input.BuyAt, Remark: "后台新增持仓买入",
+			}
+			if err := tx.Create(&record).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&system.CustomerFundRecord{
+				CustomerID: input.CustomerID, Type: "后台持仓买入", Direction: "扣款", Currency: "CNY",
+				Amount: debit, Balance: lockedCustomer.Balance,
+				Remark: fmt.Sprintf("%s %s 买入 %.0f 股；本金 %.2f，佣金 %.2f，印花税 %.2f，过户费 %.2f；成交记录 %d",
+					input.StockName, input.Symbol, input.PositionQty, input.Margin, fees.Commission, fees.StampDuty, fees.TransferFee, record.ID),
+			}).Error; err != nil {
 				return err
 			}
 			var existing []system.TradePosition
@@ -657,7 +702,7 @@ func ForceClosePosition(c *gin.Context) {
 		if err := tx.Where("symbol = ?", position.Symbol).First(&security).Error; err != nil {
 			return err
 		}
-		if security.LastPrice <= 0 {
+		if security.LastPrice <= 0 || math.IsNaN(security.LastPrice) || math.IsInf(security.LastPrice, 0) {
 			rejection = "证券当前价格无效，无法强平"
 			return nil
 		}
@@ -665,6 +710,12 @@ func ForceClosePosition(c *gin.Context) {
 		price := security.LastPrice
 		quantity := position.PositionQty
 		amount, realized, settlement := calculateForceCloseSettlement(position, price)
+		fees, err := configuredPositionFees(tx, security, quantity, "卖出")
+		if err != nil {
+			return err
+		}
+		realized = roundPositionMoney(realized - fees.Total)
+		settlement = roundPositionMoney(settlement - fees.Total)
 		hongKong := strings.HasSuffix(position.Symbol, ".HK")
 		balance := &customer.Balance
 		if hongKong {
@@ -685,7 +736,9 @@ func ForceClosePosition(c *gin.Context) {
 			Updates(map[string]any{"status": "cancelled", "cancelled_at": closedAt, "frozen_quantity": 0}).Error; err != nil {
 			return err
 		}
-		record := system.TradeRecord{QuantityBasis: position.QuantityBasis, Leverage: positionbasis.Leverage(position), CustomerID: customer.ID, Symbol: position.Symbol, StockName: position.StockName, Currency: position.Currency, Direction: "卖出", TradePrice: price, Quantity: quantity, Amount: amount, Remark: "后台按当前价格强平", TradeAt: closedAt}
+		record := system.TradeRecord{QuantityBasis: position.QuantityBasis, Leverage: positionbasis.Leverage(position), CustomerID: customer.ID, Symbol: position.Symbol, StockName: position.StockName, Currency: position.Currency, Direction: "卖出", TradePrice: price, Quantity: quantity, Amount: amount,
+			Commission: fees.Commission, StampDuty: fees.StampDuty, TransferFee: fees.TransferFee,
+			Remark: "后台按当前价格强平（已扣交易费用）", TradeAt: closedAt}
 		cost := position.TotalCost
 		record.RealizedProfit, record.RealizedCost = &realized, &cost
 		if err := tx.Create(&record).Error; err != nil {
@@ -697,7 +750,9 @@ func ForceClosePosition(c *gin.Context) {
 			fundDirection = "出账"
 			fundAmount = -fundAmount
 		}
-		if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "后台强平", Direction: fundDirection, Currency: position.Currency, Amount: roundPositionMoney(fundAmount), Balance: *balance, Remark: fmt.Sprintf("%s %s 按当前价 %.4f 强平 %.0f 股", position.StockName, position.Symbol, price, quantity)}).Error; err != nil {
+		if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "后台强平", Direction: fundDirection, Currency: position.Currency, Amount: roundPositionMoney(fundAmount), Balance: *balance,
+			Remark: fmt.Sprintf("%s %s 按当前价 %.4f 强平 %.0f 股；佣金 %.2f，印花税 %.2f，其他费 %.2f；成交记录 %d",
+				position.StockName, position.Symbol, price, quantity, fees.Commission, fees.StampDuty, fees.TransferFee, record.ID)}).Error; err != nil {
 			return err
 		}
 		position.PositionQty, position.AvailableQty = 0, 0
@@ -736,6 +791,21 @@ func calculateForceCloseSettlement(position system.TradePosition, price float64)
 	realized = roundPositionMoney((amount - position.TotalCost) * positionbasis.Multiplier(position))
 	settlement = roundPositionMoney(position.Margin + realized)
 	return amount, realized, settlement
+}
+
+func configuredPositionFees(tx *gorm.DB, security system.StockSecurity, quantity float64, direction string) (tradefees.Breakdown, error) {
+	var row system.AppSystemSetting
+	if err := tx.First(&row).Error; err != nil {
+		return tradefees.Breakdown{}, fmt.Errorf("读取交易费用配置失败：%w", err)
+	}
+	settings, err := tradefees.Parse(row.Config)
+	if err != nil {
+		return tradefees.Breakdown{}, fmt.Errorf("解析交易费用配置失败：%w", err)
+	}
+	if err := settings.Validate(strings.HasSuffix(security.Symbol, ".HK")); err != nil {
+		return tradefees.Breakdown{}, err
+	}
+	return tradefees.Calculate(security, quantity, direction, settings), nil
 }
 
 func roundPositionMoney(value float64) float64 {

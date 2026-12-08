@@ -167,6 +167,20 @@ type CustomerFundRecord struct {
 	Remark     string  `json:"remark"`
 }
 
+// CustomerBalanceCorrection 仅用于后台余额修正审计，不属于客户资金流水。
+type CustomerBalanceCorrection struct {
+	gorm.Model
+	RequestID       string  `json:"request_id" gorm:"uniqueIndex;not null;size:64"`
+	CustomerID      uint    `json:"customer_id" gorm:"index;not null"`
+	OperatorID      uint    `json:"operator_id" gorm:"index;not null"`
+	OperatorAccount string  `json:"operator_account"`
+	Currency        string  `json:"currency" gorm:"not null;size:3"`
+	Amount          float64 `json:"amount"`
+	BalanceBefore   float64 `json:"balance_before"`
+	BalanceAfter    float64 `json:"balance_after"`
+	Reason          string  `json:"reason" gorm:"not null;size:500"`
+}
+
 // CurrencyExchange 保存兑换请求与成交汇率，客户请求编号唯一以防止重试重复扣款。
 type CurrencyExchange struct {
 	gorm.Model

@@ -93,6 +93,7 @@ func registerPlatformRoutes(group *gin.RouterGroup) {
 	customerGroup.DELETE("", customer.Delete)
 	customerGroup.POST("/deposit", customer.Deposit)
 	customerGroup.POST("/balance-correction", customer.CorrectBalance)
+	customerGroup.POST("/frozen-balance-repair", customer.RepairFrozenBalance)
 	customerGroup.PUT("/status", customer.SetStatus)
 	customerGroup.PUT("/fund-status", customer.SetFundStatus)
 	customerGroup.PUT("/password", customer.UpdatePassword)

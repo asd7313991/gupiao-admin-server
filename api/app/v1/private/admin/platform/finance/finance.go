@@ -1,6 +1,7 @@
 package finance
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -298,25 +299,6 @@ func SaveWithdrawal(c *gin.Context) {
 			response.ReturnError(c, response.INVALID_ARGUMENT, "客户手机号为必填项")
 			return
 		}
-		var customer system.Customer
-		if err := pgdb.GetClient().Where("phone = ?", phone).First(&customer).Error; err != nil {
-			if err == gorm.ErrRecordNotFound {
-				response.ReturnError(c, response.NOT_FOUND, "客户不存在")
-				return
-			}
-			response.ReturnError(c, response.DATA_LOSS, "查询提现客户失败")
-			return
-		}
-		if strings.TrimSpace(customer.BankName) == "" || strings.TrimSpace(customer.BankCard) == "" {
-			response.ReturnError(c, response.INVALID_ARGUMENT, "客户未配置完整的开户行或银行卡号")
-			return
-		}
-		input.CustomerID = customer.ID
-		input.RequestID = adminWithdrawalRequestID(time.Now())
-		input.BankName = customer.BankName
-		input.BankCard = customer.BankCard
-		input.BankAddress = customer.BankAddress
-		input.Status, input.ReviewedAt, input.FailureReason = system.StatusDisabled, 0, ""
 		recordTime, err := manualRecordTime(request.RecordedAt, time.Now())
 		if err != nil {
 			response.ReturnError(c, response.INVALID_ARGUMENT, err.Error())
@@ -325,7 +307,33 @@ func SaveWithdrawal(c *gin.Context) {
 		if !recordTime.IsZero() {
 			input.CreatedAt = recordTime
 		}
-		if err := system.CreateWithAdminSound(pgdb.GetClient(), &input, "withdrawal"); err != nil {
+		var rejection string
+		err = pgdb.GetClient().Transaction(func(tx *gorm.DB) error {
+			var customer system.Customer
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("phone = ?", phone).First(&customer).Error; err != nil {
+				return err
+			}
+			if strings.TrimSpace(customer.BankName) == "" || strings.TrimSpace(customer.BankCard) == "" {
+				rejection = "客户未配置完整的开户行或银行卡号"
+				return errors.New(rejection)
+			}
+			input.CustomerID = customer.ID
+			input.RequestID = adminWithdrawalRequestID(time.Now())
+			input.BankName = customer.BankName
+			input.BankCard = customer.BankCard
+			input.BankAddress = customer.BankAddress
+			input.Status, input.ReviewedAt, input.FailureReason = system.StatusDisabled, 0, ""
+			return system.CreateWithAdminSound(tx, &input, "withdrawal")
+		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			response.ReturnError(c, response.NOT_FOUND, "客户不存在")
+			return
+		}
+		if rejection != "" {
+			response.ReturnError(c, response.INVALID_ARGUMENT, rejection)
+			return
+		}
+		if err != nil {
 			response.ReturnError(c, response.DATA_LOSS, "添加提现申请失败")
 			return
 		}

@@ -32,6 +32,7 @@ type customerResponse struct {
 	GroupName          string    `json:"group_name"`
 	Balance            float64   `json:"balance"`
 	HKDBalance         float64   `json:"hkd_balance"`
+	HKDFrozenBalance   float64   `json:"hkd_frozen_balance"`
 	StrategyBalance    float64   `json:"strategy_balance"`
 	FrozenBalance      float64   `json:"frozen_balance"`
 	TotalProfit        float64   `json:"total_profit"`
@@ -51,7 +52,7 @@ type customerResponse struct {
 }
 
 func toResponse(customer system.Customer) customerResponse {
-	return customerResponse{ID: customer.ID, Phone: customer.Phone, Name: customer.Name, IDCard: customer.IDCard, BankName: customer.BankName, BankCard: customer.BankCard, BankAddress: customer.BankAddress, GroupName: customer.GroupName, Balance: customer.Balance, HKDBalance: customer.HKDBalance, StrategyBalance: customer.StrategyBalance, FrozenBalance: customer.FrozenBalance, TotalProfit: customer.TotalProfit, TotalLoss: customer.TotalLoss, Status: customer.Status, FundStatus: customer.FundStatus, Verified: customer.Verified, IDCardFront: materialDataURL(customer.IDCardFront), IDCardBack: materialDataURL(customer.IDCardBack), VerificationVideo: verificationVideoURL(customer), VerificationFace: materialDataURL(customer.VerificationFace), VerificationFaceAt: customer.VerificationFaceAt, VerificationRemark: customer.VerificationRemark, Remark: customer.Remark, CreatedAt: customer.CreatedAt, UpdatedAt: customer.UpdatedAt}
+	return customerResponse{ID: customer.ID, Phone: customer.Phone, Name: customer.Name, IDCard: customer.IDCard, BankName: customer.BankName, BankCard: customer.BankCard, BankAddress: customer.BankAddress, GroupName: customer.GroupName, Balance: customer.Balance, HKDBalance: customer.HKDBalance, HKDFrozenBalance: customer.HKDFrozenBalance, StrategyBalance: customer.StrategyBalance, FrozenBalance: customer.FrozenBalance, TotalProfit: customer.TotalProfit, TotalLoss: customer.TotalLoss, Status: customer.Status, FundStatus: customer.FundStatus, Verified: customer.Verified, IDCardFront: materialDataURL(customer.IDCardFront), IDCardBack: materialDataURL(customer.IDCardBack), VerificationVideo: verificationVideoURL(customer), VerificationFace: materialDataURL(customer.VerificationFace), VerificationFaceAt: customer.VerificationFaceAt, VerificationRemark: customer.VerificationRemark, Remark: customer.Remark, CreatedAt: customer.CreatedAt, UpdatedAt: customer.UpdatedAt}
 }
 
 func materialDataURL(path string) string {
@@ -197,7 +198,7 @@ func Update(c *gin.Context) {
 	}
 	input.CreatedAt = current.CreatedAt
 	input.VerificationFace, input.VerificationFaceAt = current.VerificationFace, current.VerificationFaceAt
-	if err := pgdb.GetClient().Omit("password", "trade_password", "balance", "hkd_balance", "strategy_balance", "frozen_balance", "total_profit", "total_loss", "verification_face", "verification_face_at").Save(&input).Error; err != nil {
+	if err := pgdb.GetClient().Omit("password", "trade_password", "balance", "hkd_balance", "hkd_frozen_balance", "strategy_balance", "frozen_balance", "total_profit", "total_loss", "verification_face", "verification_face_at").Save(&input).Error; err != nil {
 		response.ReturnError(c, response.DATA_LOSS, "更新客户失败")
 		return
 	}

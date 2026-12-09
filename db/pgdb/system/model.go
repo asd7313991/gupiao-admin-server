@@ -190,6 +190,22 @@ type CustomerBalanceCorrection struct {
 	Reason          string  `json:"reason" gorm:"not null;size:500"`
 }
 
+// CustomerFrozenBalanceRepair 仅记录后台冻结金额释放，不属于客户资金流水。
+type CustomerFrozenBalanceRepair struct {
+	gorm.Model
+	RequestID       string  `json:"request_id" gorm:"uniqueIndex;not null;size:64"`
+	CustomerID      uint    `json:"customer_id" gorm:"index;not null"`
+	OperatorID      uint    `json:"operator_id" gorm:"index;not null"`
+	OperatorAccount string  `json:"operator_account"`
+	Currency        string  `json:"currency" gorm:"not null;size:3"`
+	Amount          float64 `json:"amount"`
+	BalanceBefore   float64 `json:"balance_before"`
+	BalanceAfter    float64 `json:"balance_after"`
+	FrozenBefore    float64 `json:"frozen_before"`
+	FrozenAfter     float64 `json:"frozen_after"`
+	Reason          string  `json:"reason" gorm:"not null;size:500"`
+}
+
 // CurrencyExchange 保存兑换请求与成交汇率，客户请求编号唯一以防止重试重复扣款。
 type CurrencyExchange struct {
 	gorm.Model

@@ -2,7 +2,6 @@ package customer
 
 import (
 	"errors"
-	"math"
 	"strings"
 	"time"
 
@@ -121,14 +120,6 @@ func changeAccountState(c *gin.Context, action string) {
 				rejection = "确认手机号不匹配，未执行彻底删除"
 				return errors.New(rejection)
 			}
-			blocker, err := purgeAccountBlocker(tx, customer)
-			if err != nil {
-				return err
-			}
-			if blocker != "" {
-				rejection = blocker
-				return errors.New(rejection)
-			}
 			if err := tx.Unscoped().Delete(&customer).Error; err != nil {
 				return err
 			}
@@ -162,32 +153,4 @@ func changeAccountState(c *gin.Context, action string) {
 		return
 	}
 	response.ReturnData(c, nil)
-}
-
-func purgeAccountBlocker(tx *gorm.DB, customer system.Customer) (string, error) {
-	for _, amount := range []float64{customer.Balance, customer.HKDBalance, customer.FrozenBalance, customer.HKDFrozenBalance, customer.StrategyBalance} {
-		if amount != 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-			return "账号仍有余额、冻结资金、策略金或欠款，请先恢复账号并核账结清", nil
-		}
-	}
-	for _, check := range []struct {
-		model     any
-		condition string
-		message   string
-	}{
-		{&system.TradePosition{}, "position_qty <> 0 OR margin <> 0 OR available_qty <> 0 OR unsettled_qty <> 0", "账号仍有持仓或持仓担保金，请先恢复并处理"},
-		{&system.LimitOrder{}, "COALESCE(status, '') NOT IN ('filled', 'cancelled') OR frozen_amount <> 0 OR frozen_quantity <> 0", "账号仍有待处理委托或冻结委托资金，请先恢复并处理"},
-		{&system.FinanceRecharge{}, "COALESCE(status, 0) NOT IN (1, 3)", "账号仍有待处理充值，请先恢复并处理"},
-		{&system.FinanceWithdrawal{}, "COALESCE(status, 0) NOT IN (1, 3)", "账号仍有待处理提现，请先恢复并处理"},
-	} {
-		var count int64
-		if err := tx.Unscoped().Model(check.model).Where("customer_id = ?", customer.ID).
-			Where("(" + check.condition + ")").Count(&count).Error; err != nil {
-			return "", err
-		}
-		if count > 0 {
-			return check.message, nil
-		}
-	}
-	return "", nil
 }

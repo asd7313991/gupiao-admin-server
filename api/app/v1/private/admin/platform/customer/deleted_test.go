@@ -241,44 +241,14 @@ func TestDeletedAccountLifecycleIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("彻底删除拦截余额持仓及待处理业务并保留账务", func(t *testing.T) {
+	t.Run("有余额持仓及待处理业务仍可彻底删除且关联记录不变", func(t *testing.T) {
 		account := newCustomer("19900001201")
+		if err := db.Model(&account).Updates(map[string]any{
+			"balance": 5000, "hkd_balance": 800, "frozen_balance": 100, "hkd_frozen_balance": 20, "strategy_balance": 10,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
 		mustCall(http.MethodDelete, "/customer", account)
-		for _, column := range []string{"balance", "hkd_balance", "frozen_balance", "hkd_frozen_balance", "strategy_balance"} {
-			for _, value := range []float64{0.01, -0.01} {
-				if err := db.Unscoped().Model(&account).Update(column, value).Error; err != nil {
-					t.Fatal(err)
-				}
-				if result := call(http.MethodDelete, "/purge", payload(account)); result.Code == 200 || result.Code == 0 {
-					t.Fatalf("存在资金或欠款不可删除：%s %v %+v", column, value, result)
-				}
-			}
-			if err := db.Unscoped().Model(&account).Update(column, 0).Error; err != nil {
-				t.Fatal(err)
-			}
-		}
-		for _, model := range []any{
-			&system.TradePosition{CustomerID: account.ID, Symbol: "000001.SZ", PositionQty: 100},
-			&system.TradePosition{CustomerID: account.ID, Symbol: "000002.SZ", Margin: 200},
-			&system.LimitOrder{CustomerID: account.ID, Symbol: "000001.SZ", Status: "pending"},
-			&system.LimitOrder{CustomerID: account.ID, Symbol: "000002.SZ", Status: "cancelled", FrozenAmount: 20},
-			&system.FinanceRecharge{CustomerID: account.ID, RequestID: "test-recharge-pending", Status: 2},
-			&system.FinanceWithdrawal{CustomerID: account.ID, RequestID: "test-withdraw-pending", Status: 2},
-		} {
-			if err := db.Create(model).Error; err != nil {
-				t.Fatal(err)
-			}
-			// 被误软删除的待处理记录也不能跳过核账。
-			if err := db.Delete(model).Error; err != nil {
-				t.Fatal(err)
-			}
-			if result := call(http.MethodDelete, "/purge", payload(account)); result.Code == 200 || result.Code == 0 {
-				t.Fatalf("存在未结业务不可彻底删除：%T %+v", model, result)
-			}
-			if err := db.Unscoped().Delete(model).Error; err != nil {
-				t.Fatal(err)
-			}
-		}
 		wrongPhone := fmt.Sprintf(`{"id":%d,"confirm_phone":"wrong"}`, account.ID)
 		if result := call(http.MethodDelete, "/purge", wrongPhone); result.Code == 200 || result.Code == 0 {
 			t.Fatal("手机号未确认不能彻底删除")
@@ -287,13 +257,16 @@ func TestDeletedAccountLifecycleIntegration(t *testing.T) {
 			&system.TradeRecord{CustomerID: account.ID, Symbol: "000001.SZ", Direction: "买入", Amount: 1000},
 			&system.CustomerFundRecord{CustomerID: account.ID, Amount: 100, Balance: 0},
 			&system.CustomerBalanceCorrection{CustomerID: account.ID, OperatorID: 7, RequestID: "preserved-audit", Currency: "CNY", Reason: "历史核账"},
-			&system.TradePosition{CustomerID: account.ID, Symbol: "000001.SZ", Status: 2},
-			&system.LimitOrder{CustomerID: account.ID, Symbol: "000001.SZ", Status: "filled"},
-			&system.FinanceRecharge{CustomerID: account.ID, RequestID: "settled-recharge", Status: 1},
-			&system.FinanceWithdrawal{CustomerID: account.ID, RequestID: "settled-withdraw", Status: 3},
+			&system.TradePosition{CustomerID: account.ID, Symbol: "000001.SZ", PositionQty: 100, Margin: 200, Status: 1},
+			&system.LimitOrder{CustomerID: account.ID, Symbol: "000001.SZ", Status: "pending", FrozenAmount: 100, FrozenQuantity: 100},
+			&system.FinanceRecharge{CustomerID: account.ID, RequestID: "pending-recharge", Status: 2},
+			&system.FinanceWithdrawal{CustomerID: account.ID, RequestID: "pending-withdraw", Status: 2},
 		}
 		for _, record := range history {
 			if err := db.Create(record).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Unscoped().First(record).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -314,6 +287,10 @@ func TestDeletedAccountLifecycleIntegration(t *testing.T) {
 			if err := db.Unscoped().Model(record).Where("customer_id = ?", account.ID).Count(&count).Error; err != nil || count != 1 {
 				t.Fatalf("彻底删除不得级联移除历史账务和审计：%T %d %v", record, count, err)
 			}
+			after := reflect.New(reflect.TypeOf(record).Elem()).Interface()
+			if err := db.Unscoped().Where("customer_id = ?", account.ID).First(after).Error; err != nil || !reflect.DeepEqual(record, after) {
+				t.Fatalf("关联记录须原样保留，不改用户ID、不撤单或结算：%T %v", record, err)
+			}
 		}
 		if _, err := os.Stat(material); err != nil {
 			t.Fatal("账号主资料删除不应清理外部认证备份文件", err)
@@ -329,10 +306,29 @@ func TestDeletedAccountLifecycleIntegration(t *testing.T) {
 		if replacement.ID == account.ID {
 			t.Fatal("不能将旧业务记录归入重注册账号")
 		}
+		for _, record := range history {
+			var count int64
+			if err := db.Unscoped().Model(record).Where("customer_id = ?", replacement.ID).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("新账号不能继承已删除账号的业务：%T %d %v", record, count, err)
+			}
+		}
 		var actions []system.CustomerAccountAction
 		if err := db.Where("customer_id = ?", account.ID).Order("id").Find(&actions).Error; err != nil ||
 			len(actions) != 2 || actions[1].Action != "purge" {
 			t.Fatal("彻底删除审计应永久保留", actions, err)
+		}
+	})
+
+	t.Run("欠款账号也可彻底删除", func(t *testing.T) {
+		account := newCustomer("19900001202")
+		if err := db.Model(&account).Updates(map[string]any{"balance": -10, "hkd_balance": -20}).Error; err != nil {
+			t.Fatal(err)
+		}
+		mustCall(http.MethodDelete, "/customer", account)
+		mustCall(http.MethodDelete, "/purge", account)
+		var count int64
+		if err := db.Unscoped().Model(&system.Customer{}).Where("id = ?", account.ID).Count(&count).Error; err != nil || count != 0 {
+			t.Fatal("不应因负余额阻止移除账号主资料", count, err)
 		}
 	})
 

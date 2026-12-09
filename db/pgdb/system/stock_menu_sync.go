@@ -51,6 +51,7 @@ func syncStockAdminMenus(tx *gorm.DB) error {
 		{"UserFund", "funds", "/user/funds/index", "资金流水", "", "User", 3},
 		{"UserBank", "banks", "/user/banks/index", "银行卡", "", "User", 4},
 		{"UserAuth", "verification", "/user/verification/index", "实名认证", "", "User", 5},
+		{"UserDeleted", "deleted", "/user/deleted/index", "已删除账号", "", "User", 6},
 		{"Trade", "/trade", "/index/index", "交易管理", "ri-line-chart-line", "", 3},
 		{"TradePosition", "position", "/trade/position/index", "持仓列表", "", "Trade", 1},
 		{"TradeRecord", "record", "/trade/record/index", "交易记录", "", "Trade", 2},

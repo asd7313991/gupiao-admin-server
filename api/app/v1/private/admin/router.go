@@ -83,6 +83,9 @@ func registerPlatformRoutes(group *gin.RouterGroup) {
 
 	customerGroup := group.Group("/customer", middleware.PlatformMenuAccess)
 	customerGroup.GET("", customer.List)
+	customerGroup.GET("/deleted", customer.ListDeleted)
+	customerGroup.POST("/restore", customer.Restore)
+	customerGroup.DELETE("/purge", customer.Purge)
 	customerGroup.GET("/detail", customer.Detail)
 	customerGroup.GET("/verification-video", customer.VerificationVideo)
 	customerGroup.POST("", customer.Create)

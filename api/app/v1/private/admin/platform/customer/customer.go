@@ -543,23 +543,7 @@ func BatchSetDeviceBlocked(c *gin.Context) {
 	response.ReturnData(c, gin.H{"updated": result.RowsAffected})
 }
 func Delete(c *gin.Context) {
-	var input struct {
-		ID uint `json:"id"`
-	}
-	if !middleware.CheckParam(&input, c) || input.ID == 0 {
-		response.ReturnError(c, response.INVALID_ARGUMENT, "客户 ID 无效")
-		return
-	}
-	var customer system.Customer
-	if err := pgdb.GetClient().First(&customer, input.ID).Error; err != nil {
-		response.ReturnError(c, response.NOT_FOUND, "客户不存在")
-		return
-	}
-	if err := pgdb.GetClient().Delete(&customer).Error; err != nil {
-		response.ReturnError(c, response.DATA_LOSS, "删除客户失败")
-		return
-	}
-	response.ReturnData(c, nil)
+	changeAccountState(c, "delete")
 }
 
 func getCustomer(c *gin.Context) (system.Customer, bool) {

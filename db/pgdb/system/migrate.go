@@ -33,6 +33,7 @@ func migrateTable(db *gorm.DB) error {
 		&SystemUser{},
 		&SystemUserLoginLog{},
 		&Customer{},
+		&CustomerAccountAction{},
 		&CustomerFundRecord{},
 		&CustomerBalanceCorrection{},
 		&CurrencyExchange{},

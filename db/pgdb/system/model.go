@@ -155,6 +155,15 @@ type Customer struct {
 	Remark                string  `json:"remark"`
 }
 
+// CustomerAccountAction 保留删除、恢复及彻底删除账号的管理员审计，不随账号移除。
+type CustomerAccountAction struct {
+	gorm.Model
+	CustomerID      uint   `json:"customer_id" gorm:"index;not null"`
+	OperatorID      uint   `json:"operator_id" gorm:"index;not null"`
+	OperatorAccount string `json:"operator_account"`
+	Action          string `json:"action" gorm:"not null;size:16"`
+}
+
 // CustomerFundRecord 记录管理员手动入账和扣款。
 type CustomerFundRecord struct {
 	gorm.Model

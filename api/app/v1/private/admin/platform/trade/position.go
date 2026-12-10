@@ -24,6 +24,7 @@ import (
 	"api-server/api/response"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/positionbasis"
 	"api-server/util/positionsettlement"
 	"api-server/util/tradefees"
@@ -734,13 +735,23 @@ func ForceClosePosition(c *gin.Context) {
 			}
 			balance = &customer.HKDBalance
 		}
-		*balance = roundPositionMoney(*balance + settlement)
+		freeze, err := fundfreeze.SaleEnabled(tx)
+		if err != nil {
+			return err
+		}
+		closedAt := time.Now().Unix()
+		currency := "CNY"
+		if hongKong {
+			currency = "HKD"
+		}
+		if err := fundfreeze.SettleSale(tx, &customer, currency, position.Symbol, settlement, time.Unix(closedAt, 0), freeze); err != nil {
+			return err
+		}
 		if !hongKong && realized >= 0 {
 			customer.TotalProfit = roundPositionMoney(customer.TotalProfit + realized)
 		} else if !hongKong {
 			customer.TotalLoss = roundPositionMoney(customer.TotalLoss - realized)
 		}
-		closedAt := time.Now().Unix()
 		if err := tx.Model(&system.LimitOrder{}).
 			Where("customer_id = ? AND symbol = ? AND direction = ? AND status = ? AND deleted_at IS NULL", customer.ID, position.Symbol, "卖出", "pending").
 			Updates(map[string]any{"status": "cancelled", "cancelled_at": closedAt, "frozen_quantity": 0}).Error; err != nil {

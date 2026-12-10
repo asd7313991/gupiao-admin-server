@@ -139,7 +139,7 @@ func processCustomerMarginCallsWithQuotesDB(db *gorm.DB, customerID uint, startL
 		}
 		if *balance < totalRequired {
 			forced = true
-			if err := forceCloseAllPositions(tx, &customer, positions, now.Unix(), "风险补仓资金不足，系统全部平仓"); err != nil {
+			if err := forceCloseAllPositions(tx, &customer, positions, now.Unix(), "风险补仓资金不足，系统全部平仓", nil); err != nil {
 				return err
 			}
 			if market != "HK" {

@@ -15,6 +15,7 @@ import (
 	"api-server/api/response"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 )
 
 type rechargeResponse struct {
@@ -286,6 +287,10 @@ func SaveWithdrawal(c *gin.Context) {
 	if input.Currency == "" {
 		input.Currency = "CNY"
 	}
+	if input.Currency != "CNY" && input.Currency != "HKD" {
+		response.ReturnError(c, response.INVALID_ARGUMENT, "提现币种必须是CNY或HKD")
+		return
+	}
 	if input.Method == "" {
 		input.Method = "银行卡"
 	}
@@ -323,6 +328,18 @@ func SaveWithdrawal(c *gin.Context) {
 			input.BankCard = customer.BankCard
 			input.BankAddress = customer.BankAddress
 			input.Status, input.ReviewedAt, input.FailureReason = system.StatusDisabled, 0, ""
+			if customer.FundStatus != system.StatusEnabled {
+				rejection = "资金账户不可用"
+				return errors.New(rejection)
+			}
+			if err := fundfreeze.ReleaseDue(tx, &customer, time.Now()); err != nil {
+				return err
+			}
+			if err := fundfreeze.FreezeWithdrawal(tx, &customer, input.Currency, input.Amount); err != nil {
+				rejection = err.Error()
+				return err
+			}
+			input.FrozenAmount = input.Amount
 			return system.CreateWithAdminSound(tx, &input, "withdrawal")
 		})
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -385,12 +402,28 @@ func reviewWithdrawal(tx *gorm.DB, id uint, status uint, reason, remark string) 
 	if current.Amount <= 0 || math.IsNaN(current.Amount) || math.IsInf(current.Amount, 0) {
 		return current, fmt.Errorf("提现记录金额无效，不能审核")
 	}
-	if status == system.StatusEnabled || (status == 3 && isLegacyFrozenWithdrawal(current)) {
+	if status == system.StatusEnabled || current.FrozenAmount != 0 || (status == 3 && isLegacyFrozenWithdrawal(current)) {
 		var customer system.Customer
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, current.CustomerID).Error; err != nil {
 			return current, err
 		}
-		if isLegacyFrozenWithdrawal(current) && customer.FrozenBalance >= current.Amount {
+		if current.FrozenAmount != 0 {
+			if current.FrozenAmount != current.Amount {
+				return current, fmt.Errorf("提现冻结金额与申请金额不一致，请先核对账务")
+			}
+			if err := fundfreeze.ReviewWithdrawal(tx, &customer, current.Currency, current.FrozenAmount, status == 3); err != nil {
+				return current, err
+			}
+			if status == system.StatusEnabled {
+				balance := customer.Balance
+				if current.Currency == "HKD" {
+					balance = customer.HKDBalance
+				}
+				if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "证转银", Direction: "出账", Currency: current.Currency, Amount: current.Amount, Balance: balance, Remark: "证转银审核完成"}).Error; err != nil {
+					return current, err
+				}
+			}
+		} else if isLegacyFrozenWithdrawal(current) && customer.FrozenBalance >= current.Amount {
 			customer.FrozenBalance = math.Round((customer.FrozenBalance-current.Amount)*100) / 100
 			if status == 3 {
 				customer.Balance = math.Round((customer.Balance+current.Amount)*100) / 100

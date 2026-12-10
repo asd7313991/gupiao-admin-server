@@ -15,6 +15,7 @@ import (
 	"api-server/api/response"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 )
 
 const (
@@ -59,6 +60,15 @@ func FinanceSummary(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	item, ok := currentVerificationCustomer(c)
 	if !ok {
+		return
+	}
+	if err := pgdb.GetClient().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&item, item.ID).Error; err != nil {
+			return err
+		}
+		return fundfreeze.ReleaseDue(tx, &item, time.Now())
+	}); err != nil {
+		response.ReturnError(c, response.DATA_LOSS, "卖出资金解冻失败，请稍后重试")
 		return
 	}
 	settings, err := loadMobileTradeSettings()
@@ -116,6 +126,10 @@ func RequestRecharge(c *gin.Context) {
 }
 
 func RequestWithdrawal(c *gin.Context) {
+	requestWithdrawalAt(c, time.Now())
+}
+
+func requestWithdrawalAt(c *gin.Context, now time.Time) {
 	input, ok := bindTransferInput(c, maxWithdrawalAmount)
 	if !ok {
 		return
@@ -136,10 +150,13 @@ func RequestWithdrawal(c *gin.Context) {
 		if !system.VerifyPassword(input.TradePIN, item.TradePassword, "bcrypt") {
 			return fmt.Errorf("交易密码错误")
 		}
+		if err := fundfreeze.ReleaseDue(tx, &item, now); err != nil {
+			return err
+		}
 		if item.Balance < input.Amount {
 			return fmt.Errorf("可用余额不足")
 		}
-		if err := checkWithdrawalTime(tx, time.Now()); err != nil {
+		if err := checkWithdrawalTime(tx, now); err != nil {
 			return err
 		}
 		token, err := randomToken(10)
@@ -147,6 +164,10 @@ func RequestWithdrawal(c *gin.Context) {
 			return err
 		}
 		record = system.FinanceWithdrawal{RequestID: "WNF" + token, CustomerID: item.ID, Amount: input.Amount, Currency: "CNY", Method: "证转银", BankName: item.BankName, BankCard: item.BankCard, BankAddress: item.BankAddress, Status: system.StatusDisabled, Remark: input.Remark}
+		if err := fundfreeze.FreezeWithdrawal(tx, &item, record.Currency, record.Amount); err != nil {
+			return err
+		}
+		record.FrozenAmount = record.Amount
 		if err := tx.Create(&record).Error; err != nil {
 			return err
 		}
@@ -157,7 +178,10 @@ func RequestWithdrawal(c *gin.Context) {
 		return
 	}
 	var item system.Customer
-	_ = pgdb.GetClient().First(&item, customerID).Error
+	if err := pgdb.GetClient().First(&item, customerID).Error; err != nil {
+		response.ReturnError(c, response.DATA_LOSS, "提现申请已提交，但读取账户失败，请先查看提现记录")
+		return
+	}
 	response.ReturnData(c, transferViewFromWithdrawal(record, item))
 }
 

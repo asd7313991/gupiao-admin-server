@@ -148,5 +148,14 @@ func frozenBalanceRepairBlocker(tx *gorm.DB, customerID uint, currency string) (
 	if withdrawalCount > 0 {
 		return "该币种仍有待审核提现或存在币种不明的待审核提现，请先处理后再修复冻结金额", nil
 	}
+	var settlementCount int64
+	if err := tx.Unscoped().Model(&system.CustomerSaleFreeze{}).
+		Where("customer_id = ? AND currency = ? AND released_at = 0", customerID, currency).
+		Count(&settlementCount).Error; err != nil {
+		return "", err
+	}
+	if settlementCount > 0 {
+		return "该币种仍有卖出待交收冻结，请等待系统正常解冻，不能通过修复提前释放", nil
+	}
 	return "", nil
 }

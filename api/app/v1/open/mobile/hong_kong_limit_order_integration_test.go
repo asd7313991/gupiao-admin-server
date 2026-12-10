@@ -47,7 +47,7 @@ func TestHongKongLimitOrderIntegration(t *testing.T) {
 	}
 	defer sqlDB.Close()
 	if err := db.AutoMigrate(&system.Customer{}, &system.StockSecurity{}, &system.AppSystemSetting{}, &system.TradePosition{},
-		&system.TradeRecord{}, &system.CustomerFundRecord{}, &system.HongKongTradeRequest{}, &system.LimitOrder{}); err != nil {
+		&system.TradeRecord{}, &system.CustomerFundRecord{}, &system.HongKongTradeRequest{}, &system.LimitOrder{}, &system.CustomerSaleFreeze{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 10, 22, 11, 0, 0, 0, time.FixedZone("HK", 8*3600))

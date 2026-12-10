@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/positionbasis"
 	"api-server/util/positionquote"
 	"gorm.io/driver/postgres"
@@ -50,10 +51,209 @@ func financingTestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { sqlDB.Close() })
 	if err := db.AutoMigrate(&system.Customer{}, &system.StockSecurity{}, &system.TradePosition{}, &system.TradeRecord{},
 		&system.CustomerFundRecord{}, &system.LimitOrder{}, &system.AppSystemSetting{}, &system.HongKongTradeRequest{},
-		&system.PositionSettlementReview{}); err != nil {
+		&system.PositionSettlementReview{}, &system.CustomerSaleFreeze{}, &system.FinanceWithdrawal{}, &system.AdminSound{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func TestSaleFundsFreezeLifecycle(t *testing.T) {
+	for _, market := range []string{"A", "HK"} {
+		t.Run(market, func(t *testing.T) {
+			db := financingTestDB(t)
+			now := time.Date(2026, 11, 20, 11, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			customer := system.Customer{Phone: "sale-freeze", Balance: 10000, FrozenBalance: 30, HKDBalance: 10000, HKDFrozenBalance: 40, Status: 1, FundStatus: 1, Verified: 1}
+			stock := system.StockSecurity{Code: "000001", Symbol: "000001.SZ", Name: "卖出冻结测试", LastPrice: 10, Status: 1}
+			if market == "HK" {
+				stock.Code, stock.Symbol, stock.Market = "02348", "02348.HK", "港股"
+			}
+			setting := system.AppSystemSetting{Config: `{"trade":{"allDay":true},"recharge":{"sameDaySellWithdraw":true},"hkTrade":{"enabled":true,"commission":0,"minCommission":0,"stampDuty":0,"regulatoryFee":0,"tradingFee":0,"settlementFee":0}}`}
+			for _, row := range []any{&customer, &stock, &setting} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			settings, err := parseMobileTradeSettings(setting.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A股费用在这里清零，直接验证本金及净盈亏进入冻结，而非完整成交额。
+			settings.Trade.BuyCommission, settings.Trade.SellCommission, settings.Trade.MinCommission = 0, 0, 0
+			settings.Trade.StampDuty, settings.Trade.TransferFee = 0, 0
+			sequence := 0
+			run := func(direction string, qty, price float64, at time.Time) error {
+				sequence++
+				return db.Transaction(func(tx *gorm.DB) error {
+					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+						return err
+					}
+					stock.LastPrice = price
+					if market == "HK" {
+						_, err := executeHongKongOrder(tx, &customer, stock,
+							hongKongQuote{Code: stock.Code, LastPrice: price, LotSize: 100, Kind: "GP", Currency: "HKD", QuoteAt: at.Unix()},
+							hongKongOrderInput{orderInput: orderInput{Code: stock.Code, Direction: direction, Quantity: qty}, RequestID: fmt.Sprintf("sale-freeze-%d", sequence)}, at, false)
+						return err
+					}
+					var result orderResult
+					var rejection string
+					return executeMobileOrderAt(tx, &customer, stock, orderInput{Direction: direction, Quantity: qty}, settings, &result, &rejection, at)
+				})
+			}
+			check := func(balance, frozen float64) {
+				t.Helper()
+				if err := db.First(&customer, customer.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if market == "A" {
+					if customer.Balance != balance || customer.FrozenBalance != frozen || customer.HKDBalance != 10000 || customer.HKDFrozenBalance != 40 {
+						t.Fatalf("人民币冻结或币种隔离错误：%+v", customer)
+					}
+				} else if customer.HKDBalance != balance || customer.HKDFrozenBalance != frozen || customer.Balance != 10000 || customer.FrozenBalance != 30 {
+					t.Fatalf("港币冻结或币种隔离错误：%+v", customer)
+				}
+			}
+			baseFrozen := float64(30)
+			if market == "HK" {
+				baseFrozen = 40
+			}
+			if err := run("买入", 500, 10, now.AddDate(0, 0, -7)); err != nil {
+				t.Fatal(err)
+			}
+			check(9000, baseFrozen)
+			if err := run("卖出", 200, 12, now); err != nil {
+				t.Fatal(err)
+			}
+			check(9000, baseFrozen+800)
+			if err := db.Exec("ALTER TABLE customer_sale_freezes ADD CONSTRAINT reject_sale_freeze CHECK (false) NOT VALID").Error; err != nil {
+				t.Fatal(err)
+			}
+			saleErr := run("卖出", 300, 12, now)
+			if err := db.Exec("ALTER TABLE customer_sale_freezes DROP CONSTRAINT reject_sale_freeze").Error; err != nil {
+				t.Fatal(err)
+			}
+			if saleErr == nil {
+				t.Fatal("冻结记录写入失败必须拒绝成交")
+			}
+			check(9000, baseFrozen+800)
+			if err := run("卖出", 300, 12, now); err != nil {
+				t.Fatal(err)
+			}
+			check(9000, baseFrozen+2000)
+			if err := run("买入", 5000, 10, now); err == nil {
+				t.Fatal("卖出冻结资金不能继续买入")
+			}
+			check(9000, baseFrozen+2000)
+			var freezes []system.CustomerSaleFreeze
+			if err := db.Order("id").Find(&freezes).Error; err != nil {
+				t.Fatal(err)
+			}
+			releaseAt := time.Date(2026, 11, 21, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			if len(freezes) != 2 || freezes[0].Amount != 800 || freezes[1].Amount != 1200 || freezes[0].ReleaseAt != releaseAt.Unix() {
+				t.Fatalf("卖出冻结应为净回款，且周五卖出周六解冻：%+v", freezes)
+			}
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+					return err
+				}
+				return fundfreeze.ReleaseDue(tx, &customer, releaseAt.Add(-time.Nanosecond))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check(9000, baseFrozen+2000)
+			results := make(chan error, 2)
+			for i := 0; i < 2; i++ {
+				go func() { results <- fundfreeze.ReleaseAllDue(db, releaseAt) }()
+			}
+			for i := 0; i < 2; i++ {
+				if err := <-results; err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(11000, baseFrozen)
+			if err := fundfreeze.ReleaseAllDue(db, releaseAt.Add(8*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			check(11000, baseFrozen)
+		})
+	}
+}
+
+func TestSaleFreezePreservesExistingDebitBalance(t *testing.T) {
+	db := financingTestDB(t)
+	now := time.Date(2026, 11, 20, 11, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	customer := system.Customer{Phone: "sale-existing-debit", Balance: -100, FrozenBalance: 30}
+	if err := db.Create(&customer).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+			return err
+		}
+		return fundfreeze.SettleSale(tx, &customer, "CNY", "debit.SZ", 200, now, true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if customer.Balance != -100 || customer.FrozenBalance != 230 {
+		t.Fatalf("旧结算负余额应保留，正回款正常冻结：%+v", customer)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+			return err
+		}
+		return fundfreeze.ReleaseDue(tx, &customer, now.AddDate(0, 0, 1))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if customer.Balance != 100 || customer.FrozenBalance != 30 {
+		t.Fatalf("到期应原额转回且不重复消除历史欠款：%+v", customer)
+	}
+}
+
+func TestForceCloseFreezesNetAfterLossAndFee(t *testing.T) {
+	db := financingTestDB(t)
+	now := time.Date(2026, 11, 20, 11, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	customer := system.Customer{Phone: "force-sale-freeze", FrozenBalance: 30, HKDBalance: 800, HKDFrozenBalance: 40}
+	setting := system.AppSystemSetting{Config: `{"recharge":{"sameDaySellWithdraw":true}}`}
+	for _, row := range []any{&customer, &setting} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	positions := make([]system.TradePosition, 0, 2)
+	for i, price := range []float64{12, 7} {
+		symbol := fmt.Sprintf("force-%d.SZ", i)
+		stock := system.StockSecurity{Code: fmt.Sprintf("force-%d", i), Symbol: symbol, LastPrice: price}
+		if err := db.Create(&stock).Error; err != nil {
+			t.Fatal(err)
+		}
+		p := system.TradePosition{CustomerID: customer.ID, Symbol: symbol, Currency: "CNY", QuantityBasis: positionbasis.Actual, Leverage: 5,
+			PositionQty: 500, AvailableQty: 500, Margin: 1000, TotalCost: 5000, CostPrice: 10, CurrentPrice: price,
+			SettlementVerified: true, BuyAt: now.AddDate(0, 0, -7).Unix(), Status: 1}
+		if err := db.Create(&p).Error; err != nil {
+			t.Fatal(err)
+		}
+		positions = append(positions, p)
+	}
+	remainingFee := float64(100)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+			return err
+		}
+		return forceCloseAllPositions(tx, &customer, positions, now.Unix(), "管理费强平测试", &remainingFee)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&customer, customer.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var freeze system.CustomerSaleFreeze
+	if err := db.First(&freeze).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remainingFee != 0 || customer.Balance != 0 || customer.FrozenBalance != 1430 || freeze.Amount != 1400 ||
+		customer.HKDBalance != 800 || customer.HKDFrozenBalance != 40 {
+		t.Fatalf("应合并2000盈利回款和-500亏损回款，再扣100费用，仅冻结1400：%+v，%+v，欠费%v", customer, freeze, remainingFee)
+	}
 }
 
 func TestFinancingMarginLifecycle(t *testing.T) {

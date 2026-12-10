@@ -27,6 +27,7 @@ import (
 	"api-server/config"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/hkquote"
 	"api-server/util/positionbasis"
 )
@@ -455,6 +456,9 @@ func executeHongKongOrder(tx *gorm.DB, customer *system.Customer, security syste
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return result, err
 	}
+	if err := fundfreeze.ReleaseDue(tx, customer, now); err != nil {
+		return result, err
+	}
 	if customer.Status != system.StatusEnabled || customer.FundStatus != system.StatusEnabled || customer.Verified != system.StatusEnabled {
 		return result, exchangeRejection("账户未完成认证或资金账户不可用")
 	}
@@ -516,6 +520,7 @@ func executeHongKongOrder(tx *gorm.DB, customer *system.Customer, security syste
 		}
 	}
 	var realizedProfit, realizedCost *float64
+	var saleSettlement float64
 	if input.Direction == "买入" {
 		if found == nil && position.PositionQty > 0 && positionLeverage(position) != leverage {
 			return result, exchangeRejection("该持仓尚未完成5倍孖展转换或与原委托孖展不一致，暂不支持加仓")
@@ -567,10 +572,13 @@ func executeHongKongOrder(tx *gorm.DB, customer *system.Customer, security syste
 		}
 		profit := roundMoney(amount - removed - totalFee)
 		settlement := roundMoney(marginRemoved + profit)
+		saleSettlement = settlement
 		if roundMoney(customer.HKDBalance+settlement) < 0 {
 			return result, exchangeRejection("港币余额不足以结算卖出亏损及费用，请先补足港币或联系管理人员处理")
 		}
-		customer.HKDBalance = roundMoney(customer.HKDBalance + settlement)
+		if err := fundfreeze.SettleSale(tx, customer, "HKD", security.Symbol, settlement, now, settings.Recharge.SameDaySellWithdraw); err != nil {
+			return result, err
+		}
 		realizedProfit, realizedCost = &profit, &removed
 		position.PositionQty -= input.Quantity
 		position.AvailableQty -= input.Quantity
@@ -617,6 +625,12 @@ func executeHongKongOrder(tx *gorm.DB, customer *system.Customer, security syste
 		direction = "扣款"
 	}
 	flow := system.CustomerFundRecord{CustomerID: customer.ID, Type: "港股模拟交易", Direction: direction, Currency: "HKD", Amount: roundMoney(customer.HKDBalance - before), Balance: customer.HKDBalance, Remark: fmt.Sprintf("%s %s %.0f股；成交额 %.2f，佣金 %.2f，印花税 %.2f，其他费 %.2f；请求 %s", security.Name, input.Direction, input.Quantity, amount, commission, stampDuty, transferFee, input.RequestID)}
+	if input.Direction == "卖出" {
+		flow.Amount = saleSettlement
+		if saleSettlement < 0 {
+			flow.Direction = "扣款"
+		}
+	}
 	if input.LimitOrderID > 0 {
 		flow.Remark = record.Remark + "；" + flow.Remark
 	}

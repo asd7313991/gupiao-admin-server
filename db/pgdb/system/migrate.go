@@ -37,6 +37,7 @@ func migrateTable(db *gorm.DB) error {
 		&CustomerFundRecord{},
 		&CustomerBalanceCorrection{},
 		&CustomerFrozenBalanceRepair{},
+		&CustomerSaleFreeze{},
 		&CurrencyExchange{},
 		&CurrencyReferenceRate{},
 		&HongKongTradeRequest{},

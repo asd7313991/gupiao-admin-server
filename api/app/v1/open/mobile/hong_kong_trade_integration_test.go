@@ -48,7 +48,7 @@ func TestHongKongTradeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	if err := db.AutoMigrate(&system.Customer{}, &system.StockSecurity{}, &system.AppSystemSetting{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.HongKongTradeRequest{}, &system.DailyManagementFee{}); err != nil {
+	if err := db.AutoMigrate(&system.Customer{}, &system.CustomerSaleFreeze{}, &system.StockSecurity{}, &system.AppSystemSetting{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.HongKongTradeRequest{}, &system.DailyManagementFee{}); err != nil {
 		t.Fatal(err)
 	}
 	customer := system.Customer{Phone: "19900000001", Balance: 767676.71, HKDBalance: 100000, FrozenBalance: 30, TotalProfit: 45, TotalLoss: 67, Status: 1, FundStatus: 1, Verified: 1}

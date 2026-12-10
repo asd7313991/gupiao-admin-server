@@ -48,7 +48,7 @@ func TestCurrencyExchangeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	if err := db.AutoMigrate(&system.Customer{}, &system.CustomerFundRecord{}, &system.CurrencyExchange{}, &system.AppSystemSetting{}, &system.CurrencyReferenceRate{}); err != nil {
+	if err := db.AutoMigrate(&system.Customer{}, &system.CustomerSaleFreeze{}, &system.CustomerFundRecord{}, &system.CurrencyExchange{}, &system.AppSystemSetting{}, &system.CurrencyReferenceRate{}); err != nil {
 		t.Fatal(err)
 	}
 	hash, err := system.HashPassword("123456")

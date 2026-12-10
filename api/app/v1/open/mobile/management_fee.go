@@ -12,6 +12,7 @@ import (
 
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/positionbasis"
 	"api-server/util/positionsettlement"
 )
@@ -66,6 +67,9 @@ func processCustomerManagementFeeDB(db *gorm.DB, customerID uint, chargeDate str
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customerID).Error; err != nil {
 			return err
 		}
+		if err := fundfreeze.ReleaseDue(tx, &customer, now); err != nil {
+			return err
+		}
 		var positions []system.TradePosition
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("customer_id = ? AND position_qty > 0 AND deleted_at IS NULL AND symbol NOT LIKE ?", customerID, "%.HK").Find(&positions).Error; err != nil {
 			return err
@@ -80,14 +84,19 @@ func processCustomerManagementFeeDB(db *gorm.DB, customerID uint, chargeDate str
 				return err
 			}
 		}
+		withheld := float64(0)
 		if customer.Balance < fee {
 			forced = true
-			if err := forceCloseAllPositions(tx, &customer, positions, now.Unix(), "管理费余额不足，系统全部平仓"); err != nil {
+			remainingFee := roundMoney(fee - math.Max(0, customer.Balance))
+			before := remainingFee
+			if err := forceCloseAllPositions(tx, &customer, positions, now.Unix(), "管理费余额不足，系统全部平仓", &remainingFee); err != nil {
 				return err
 			}
+			withheld = roundMoney(before - remainingFee)
 		}
-		charged := math.Min(math.Max(customer.Balance, 0), fee)
+		charged := math.Min(math.Max(customer.Balance, 0), roundMoney(fee-withheld))
 		customer.Balance = roundMoney(math.Max(0, customer.Balance-charged))
+		charged = roundMoney(charged + withheld)
 		if err := tx.Save(&customer).Error; err != nil {
 			return err
 		}
@@ -151,7 +160,15 @@ func cancelCustomerPendingOrdersForMarket(tx *gorm.DB, customer *system.Customer
 	return nil
 }
 
-func forceCloseAllPositions(tx *gorm.DB, customer *system.Customer, positions []system.TradePosition, closedAt int64, reason string) error {
+func forceCloseAllPositions(tx *gorm.DB, customer *system.Customer, positions []system.TradePosition, closedAt int64, reason string, remainingFee *float64) error {
+	freeze, err := fundfreeze.SaleEnabled(tx)
+	if err != nil {
+		return err
+	}
+	aggregate := freeze || remainingFee != nil
+	netSettlement := float64(0)
+	settlementCurrency := ""
+	symbols := make([]string, 0, len(positions))
 	for index := range positions {
 		position := &positions[index]
 		if err := reconcilePositionSettlement(tx, position, time.Unix(closedAt, 0)); err != nil {
@@ -168,21 +185,34 @@ func forceCloseAllPositions(tx *gorm.DB, customer *system.Customer, positions []
 		}
 		amount := roundMoney(price * position.PositionQty)
 		realized := roundMoney((amount - position.TotalCost) * positionbasis.Multiplier(*position))
+		settlement := roundMoney(position.Margin + realized)
+		currency := "CNY"
+		if hk {
+			currency = "HKD"
+		}
+		if settlementCurrency != "" && currency != settlementCurrency {
+			return fmt.Errorf("风险强平不能混合币种结算")
+		}
+		settlementCurrency = currency
+		if aggregate {
+			netSettlement = roundMoney(netSettlement + settlement)
+			symbols = append(symbols, position.Symbol)
+		} else if err := fundfreeze.SettleSale(tx, customer, currency, position.Symbol, settlement, time.Unix(closedAt, 0), false); err != nil {
+			return err
+		}
 		if hk {
 			if position.Currency != "HKD" {
 				return fmt.Errorf("港股强平币种异常")
 			}
-			settlement := roundMoney(position.Margin + realized)
-			customer.HKDBalance = roundMoney(customer.HKDBalance + settlement)
 			direction := "入账"
 			if settlement < 0 {
 				direction = "扣款"
 			}
-			if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "港股风险强平", Direction: direction, Currency: "HKD", Amount: math.Abs(settlement), Balance: customer.HKDBalance, Remark: reason + "；" + position.Symbol}).Error; err != nil {
-				return err
+			if !aggregate {
+				if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "港股风险强平", Direction: direction, Currency: "HKD", Amount: math.Abs(settlement), Balance: customer.HKDBalance, Remark: reason + "；" + position.Symbol}).Error; err != nil {
+					return err
+				}
 			}
-		} else {
-			customer.Balance = roundMoney(customer.Balance + position.Margin + realized)
 		}
 		if !hk && realized >= 0 {
 			customer.TotalProfit = roundMoney(customer.TotalProfit + realized)
@@ -202,6 +232,27 @@ func forceCloseAllPositions(tx *gorm.DB, customer *system.Customer, positions []
 		position.CurrentPrice, position.Status = price, system.StatusDisabled
 		if err := tx.Save(position).Error; err != nil {
 			return err
+		}
+	}
+	if aggregate && len(positions) > 0 {
+		if remainingFee != nil && settlementCurrency == "CNY" && netSettlement > 0 {
+			// 强平先合并同币种盈亏并支付本次欠费，剩余净回款才冻结。
+			charged := math.Min(netSettlement, *remainingFee)
+			netSettlement = roundMoney(netSettlement - charged)
+			*remainingFee = roundMoney(*remainingFee - charged)
+		}
+		symbol := strings.Join(symbols, ",")
+		if err := fundfreeze.SettleSale(tx, customer, settlementCurrency, symbol, netSettlement, time.Unix(closedAt, 0), freeze); err != nil {
+			return err
+		}
+		if settlementCurrency == "HKD" {
+			direction := "入账"
+			if netSettlement < 0 {
+				direction = "扣款"
+			}
+			if err := tx.Create(&system.CustomerFundRecord{CustomerID: customer.ID, Type: "港股风险强平", Direction: direction, Currency: "HKD", Amount: math.Abs(netSettlement), Balance: customer.HKDBalance, Remark: reason + "；" + symbol}).Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil

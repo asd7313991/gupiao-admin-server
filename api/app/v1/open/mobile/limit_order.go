@@ -18,6 +18,7 @@ import (
 	"api-server/api/response"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/positionbasis"
 )
 
@@ -127,6 +128,9 @@ func placeAStockLimitOrderDBAt(db *gorm.DB, customerID uint, security system.Sto
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var customer system.Customer
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customerID).Error; err != nil {
+			return err
+		}
+		if err := fundfreeze.ReleaseDue(tx, &customer, now); err != nil {
 			return err
 		}
 		if customer.Status != system.StatusEnabled || customer.FundStatus != system.StatusEnabled || customer.Verified != system.StatusEnabled {

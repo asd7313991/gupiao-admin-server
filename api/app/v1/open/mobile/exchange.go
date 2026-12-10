@@ -18,6 +18,7 @@ import (
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
 	"api-server/util/exchangerate"
+	"api-server/util/fundfreeze"
 )
 
 type exchangeInput struct {
@@ -143,6 +144,9 @@ func executeCurrencyExchange(tx *gorm.DB, customerID uint, input exchangeInput) 
 	}
 	if !errors.Is(found, gorm.ErrRecordNotFound) {
 		return record, found
+	}
+	if err := fundfreeze.ReleaseDue(tx, &customer, time.Now()); err != nil {
+		return record, err
 	}
 	row, err := exchangerate.Load(tx.Clauses(clause.Locking{Strength: "SHARE"}), time.Now())
 	if err != nil {

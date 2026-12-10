@@ -32,6 +32,7 @@ func InitCronJobs() {
 	InitPriorityQuoteJob()
 	InitNewsCollectJob()
 	InitLimitOrderMatchJob()
+	InitSaleFreezeJob()
 	InitManagementFeeJob()
 	InitMarginCallJob()
 	// 启动调度器

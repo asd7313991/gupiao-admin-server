@@ -18,6 +18,7 @@ import (
 	"api-server/api/response"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/hkquote"
 	"api-server/util/positionbasis"
 	"api-server/util/positionquote"
@@ -45,11 +46,12 @@ type mobileTradeSettings struct {
 		MarginCallRate              float64 `json:"marginCallRate"`
 	} `json:"risk"`
 	Recharge struct {
-		MinRecharge   float64 `json:"minRecharge"`
-		QuickAmounts  string  `json:"quickAmounts"`
-		MinWithdraw   float64 `json:"minWithdraw"`
-		WithdrawStart string  `json:"withdrawStart"`
-		WithdrawEnd   string  `json:"withdrawEnd"`
+		MinRecharge         float64 `json:"minRecharge"`
+		QuickAmounts        string  `json:"quickAmounts"`
+		MinWithdraw         float64 `json:"minWithdraw"`
+		WithdrawStart       string  `json:"withdrawStart"`
+		WithdrawEnd         string  `json:"withdrawEnd"`
+		SameDaySellWithdraw bool    `json:"sameDaySellWithdraw"`
 	} `json:"recharge"`
 	Links struct {
 		CustomerService string `json:"customerService"`
@@ -378,6 +380,9 @@ func executeMobileOrder(tx *gorm.DB, customer *system.Customer, security system.
 }
 
 func executeMobileOrderAt(tx *gorm.DB, customer *system.Customer, security system.StockSecurity, input orderInput, settings mobileTradeSettings, result *orderResult, rejection *string, now time.Time, orders ...system.LimitOrder) error {
+	if err := fundfreeze.ReleaseDue(tx, customer, now); err != nil {
+		return err
+	}
 	amount, commission, transferFee, managementFee, stampDuty, totalFee := calculateTradeFees(security, input.Quantity, input.Direction, settings)
 	var realizedProfit, realizedCost *float64
 
@@ -494,7 +499,10 @@ func executeMobileOrderAt(tx *gorm.DB, customer *system.Customer, security syste
 		}
 		realized := roundMoney((amount-costRemoved)*positionbasis.Multiplier(position) - totalFee)
 		realizedProfit, realizedCost = &realized, &costRemoved
-		customer.Balance = roundMoney(customer.Balance + marginRemoved + realized)
+		if err := fundfreeze.SettleSale(tx, customer, "CNY", security.Symbol, roundMoney(marginRemoved+realized), now, settings.Recharge.SameDaySellWithdraw); err != nil {
+			*rejection = err.Error()
+			return err
+		}
 		if realized >= 0 {
 			customer.TotalProfit += realized
 		} else {

@@ -122,7 +122,7 @@ func TestFrozenBalanceRepairIntegration(t *testing.T) {
 	if err := db.AutoMigrate(
 		&system.Customer{}, &system.CustomerFrozenBalanceRepair{}, &system.LimitOrder{},
 		&system.FinanceWithdrawal{}, &system.TradePosition{}, &system.CustomerFundRecord{},
-		&system.TradeRecord{}, &system.AppNotice{}, &system.AdminSound{},
+		&system.TradeRecord{}, &system.AppNotice{}, &system.AdminSound{}, &system.CustomerSaleFreeze{},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,27 @@ func TestFrozenBalanceRepairIntegration(t *testing.T) {
 		if result.Code != 400 || !strings.Contains(result.Message, "待审核提现") {
 			t.Fatalf("后台创建的待审核提现必须阻止修复：%+v", result)
 		}
-		unchanged(before)
+		after := read(before.ID)
+		if after.Balance != before.Balance-10 || after.FrozenBalance != before.FrozenBalance+10 {
+			t.Fatalf("后台提现创建应立即冻结10元：%+v", after)
+		}
+	})
+	t.Run("卖出待交收即使到期或软删除也不能被修复提前释放", func(t *testing.T) {
+		for _, currency := range []string{"CNY", "HKD"} {
+			before := account()
+			freeze := system.CustomerSaleFreeze{CustomerID: before.ID, Currency: currency, Symbol: "sale", Amount: 10, ReleaseAt: time.Now().Add(-time.Hour).Unix()}
+			if err := db.Create(&freeze).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Delete(&freeze).Error; err != nil {
+				t.Fatal(err)
+			}
+			result := callFrozenRepair(payload(before.ID, "sale-"+currency, currency, "核账"), 7)
+			if result.Code != 400 || !strings.Contains(result.Message, "卖出待交收") {
+				t.Fatalf("正常卖出冻结必须受保护：%+v", result)
+			}
+			unchanged(before)
+		}
 	})
 	for _, model := range []interface{}{&system.CustomerFundRecord{}, &system.TradeRecord{}, &system.AppNotice{}} {
 		var count int64

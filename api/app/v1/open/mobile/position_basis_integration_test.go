@@ -41,7 +41,10 @@ func TestPositionBasisIntegration(t *testing.T) {
 	if err := db.Exec("SET search_path TO " + schema).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&system.Customer{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.LimitOrder{}, &system.StockSecurity{}); err != nil {
+	if err := db.AutoMigrate(&system.Customer{}, &system.CustomerSaleFreeze{}, &system.AppSystemSetting{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.LimitOrder{}, &system.StockSecurity{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&system.AppSystemSetting{Config: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	customer := system.Customer{Phone: "basis-test", Balance: 10000}
@@ -374,7 +377,7 @@ func TestPositionBasisIntegration(t *testing.T) {
 			t.Fatalf("实际股数管理费不得再乘孖展，市值%v", marketValue)
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
-			if err := forceCloseAllPositions(tx, &customer, []system.TradePosition{p}, time.Now().Unix(), "实际股数自动强平测试"); err != nil {
+			if err := forceCloseAllPositions(tx, &customer, []system.TradePosition{p}, time.Now().Unix(), "实际股数自动强平测试", nil); err != nil {
 				return err
 			}
 			return tx.Save(&customer).Error

@@ -206,6 +206,16 @@ type CustomerFrozenBalanceRepair struct {
 	Reason          string  `json:"reason" gorm:"not null;size:500"`
 }
 
+type CustomerSaleFreeze struct {
+	gorm.Model
+	CustomerID uint    `json:"customer_id" gorm:"not null;index"`
+	Currency   string  `json:"currency" gorm:"not null;size:3"`
+	Symbol     string  `json:"symbol"`
+	Amount     float64 `json:"amount"`
+	ReleaseAt  int64   `json:"release_at" gorm:"not null;index:idx_sale_freeze_due"`
+	ReleasedAt int64   `json:"released_at" gorm:"not null;default:0;index:idx_sale_freeze_due"`
+}
+
 // CurrencyExchange 保存兑换请求与成交汇率，客户请求编号唯一以防止重试重复扣款。
 type CurrencyExchange struct {
 	gorm.Model
@@ -264,6 +274,7 @@ type FinanceWithdrawal struct {
 	RequestID     string  `json:"request_id" gorm:"uniqueIndex"`
 	CustomerID    uint    `json:"customer_id" gorm:"index:idx_withdrawal_customer_time;not null"`
 	Amount        float64 `json:"amount"`
+	FrozenAmount  float64 `json:"frozen_amount" gorm:"not null;default:0"`
 	Currency      string  `json:"currency"`
 	Method        string  `json:"method"`
 	BankName      string  `json:"bank_name"`

@@ -17,6 +17,7 @@ import (
 	"api-server/api/response"
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
+	"api-server/util/fundfreeze"
 	"api-server/util/positionbasis"
 )
 
@@ -125,6 +126,9 @@ func placeHongKongLimitOrderDB(db *gorm.DB, customerID uint, security system.Sto
 		}
 		var customer system.Customer
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customerID).Error; err != nil {
+			return err
+		}
+		if err := fundfreeze.ReleaseDue(tx, &customer, now); err != nil {
 			return err
 		}
 		err := tx.Where("customer_id = ? AND request_id = ?", customerID, input.RequestID).First(&order).Error

@@ -55,7 +55,7 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	if err := db.AutoMigrate(&system.Customer{}, &system.StockSecurity{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.LimitOrder{}, &system.PositionSettlementReview{}, &system.AppSystemSetting{}); err != nil {
+	if err := db.AutoMigrate(&system.Customer{}, &system.CustomerSaleFreeze{}, &system.StockSecurity{}, &system.TradePosition{}, &system.TradeRecord{}, &system.CustomerFundRecord{}, &system.LimitOrder{}, &system.PositionSettlementReview{}, &system.AppSystemSetting{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&system.AppSystemSetting{Config: "{}"}).Error; err != nil {
@@ -542,5 +542,60 @@ func TestSaveManualPositionFiveTimesIntegration(t *testing.T) {
 			t.Fatal("港股平仓须保存净盈亏")
 		}
 		near(*record.RealizedProfit, 990.62)
+	})
+	t.Run("后台A股港股平仓净回款同样进入冻结", func(t *testing.T) {
+		var setting system.AppSystemSetting
+		if err := db.First(&setting).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&setting).Update("config", `{"recharge":{"sameDaySellWithdraw":true},"trade":{"sellCommission":0,"minCommission":0,"stampDuty":0,"transferFee":0},"hkTrade":{"commission":0,"minCommission":0,"stampDuty":0,"regulatoryFee":0,"tradingFee":0,"settlementFee":0}}`).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, currency := range []string{"CNY", "HKD"} {
+			account := system.Customer{Phone: "admin-sale-" + currency, Balance: 5000, FrozenBalance: 30, HKDBalance: 2000, HKDFrozenBalance: 40}
+			if err := db.Create(&account).Error; err != nil {
+				t.Fatal(err)
+			}
+			position := system.TradePosition{CustomerID: account.ID, Symbol: "001317.SZ", Currency: currency,
+				QuantityBasis: positionbasis.Actual, Leverage: 5, PositionQty: 100, AvailableQty: 100, SettlementVerified: true,
+				CostPrice: 50, TotalCost: 5000, Margin: 1000, Status: 1, BuyAt: time.Now().AddDate(0, 0, -10).Unix()}
+			want := float64(1245)
+			if currency == "HKD" {
+				position.Symbol, position.PositionQty, position.AvailableQty = "09889.HK", 1000, 1000
+				position.CostPrice, position.TotalCost, position.Margin = 2, 2000, 400
+				want = 1400
+			}
+			if err := db.Create(&position).Error; err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/close", bytes.NewBufferString(fmt.Sprintf(`{"id":%d}`, position.ID)))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			var result struct {
+				Code int `json:"code"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || result.Code != 200 {
+				t.Fatal(recorder.Body.String(), err)
+			}
+			var actual system.Customer
+			if err := db.First(&actual, account.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			near(actual.Balance, account.Balance)
+			near(actual.HKDBalance, account.HKDBalance)
+			if currency == "CNY" {
+				near(actual.FrozenBalance, account.FrozenBalance+want)
+				near(actual.HKDFrozenBalance, account.HKDFrozenBalance)
+			} else {
+				near(actual.HKDFrozenBalance, account.HKDFrozenBalance+want)
+				near(actual.FrozenBalance, account.FrozenBalance)
+			}
+			var freeze system.CustomerSaleFreeze
+			if err := db.Where("customer_id = ?", account.ID).First(&freeze).Error; err != nil {
+				t.Fatal(err)
+			}
+			near(freeze.Amount, want)
+		}
 	})
 }

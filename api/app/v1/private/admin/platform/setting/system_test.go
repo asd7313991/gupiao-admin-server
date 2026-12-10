@@ -25,7 +25,25 @@ import (
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
 	"api-server/util/customerservice"
+	"api-server/util/fundfreeze"
 )
+
+func TestSystemSettingRejectsInvalidSaleReleaseMode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []string{`"bad"`, `null`, `1`, `""`} {
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = httptest.NewRequest(http.MethodPut, "/", bytes.NewBufferString(`{"recharge":{"saleFundsReleaseMode":`+value+`}}`))
+		context.Request.Header.Set("Content-Type", "application/json")
+		SaveSystemSetting(context)
+		var result struct {
+			Code int `json:"code"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || result.Code != 400 {
+			t.Fatalf("非法模式必须在数据库操作前拒绝：%s，%v", recorder.Body.String(), err)
+		}
+	}
+}
 
 func TestSystemSettingLogoRoundTripIntegration(t *testing.T) {
 	dsn := os.Getenv("SYSTEM_SETTING_TEST_DSN")
@@ -154,6 +172,22 @@ func TestSystemSettingLogoRoundTripIntegration(t *testing.T) {
 		!reflect.DeepEqual(reloaded["trade"], originalConfig["trade"]) ||
 		!reflect.DeepEqual(reloaded["links"], originalConfig["links"]) {
 		t.Fatal("saved settings must retain logo, trade values and independent customer service link")
+	}
+	for _, mode := range []fundfreeze.ReleaseMode{fundfreeze.Anytime, fundfreeze.Weekdays, fundfreeze.Calendar} {
+		reloaded["recharge"] = map[string]any{"saleFundsReleaseMode": mode, "withdrawStart": "09:30:00", "withdrawEnd": "15:00:00"}
+		body, err := json.Marshal(reloaded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := call(http.MethodPut, "/settings", "application/json", body)
+		if err := json.Unmarshal(saved.Body.Bytes(), &status); err != nil || status.Code != 200 {
+			t.Fatalf("模式保存失败：%s，%v", saved.Body.String(), err)
+		}
+		reloaded = readConfig()
+		recharge, ok := reloaded["recharge"].(map[string]any)
+		if !ok || recharge["saleFundsReleaseMode"] != string(mode) || recharge["withdrawStart"] != "09:30:00" || recharge["withdrawEnd"] != "15:00:00" {
+			t.Fatalf("模式和原时段必须原样读回：%+v", reloaded["recharge"])
+		}
 	}
 	var stored system.AppSystemSetting
 	if err := db.First(&stored, row.ID).Error; err != nil {

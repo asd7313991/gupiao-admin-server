@@ -735,16 +735,12 @@ func ForceClosePosition(c *gin.Context) {
 			}
 			balance = &customer.HKDBalance
 		}
-		freeze, err := fundfreeze.SaleEnabled(tx)
-		if err != nil {
-			return err
-		}
 		closedAt := time.Now().Unix()
 		currency := "CNY"
 		if hongKong {
 			currency = "HKD"
 		}
-		if err := fundfreeze.SettleSale(tx, &customer, currency, position.Symbol, settlement, time.Unix(closedAt, 0), freeze); err != nil {
+		if err := fundfreeze.SettleSale(tx, &customer, currency, position.Symbol, settlement, time.Unix(closedAt, 0)); err != nil {
 			return err
 		}
 		if !hongKong && realized >= 0 {

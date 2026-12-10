@@ -576,7 +576,7 @@ func executeHongKongOrder(tx *gorm.DB, customer *system.Customer, security syste
 		if roundMoney(customer.HKDBalance+settlement) < 0 {
 			return result, exchangeRejection("港币余额不足以结算卖出亏损及费用，请先补足港币或联系管理人员处理")
 		}
-		if err := fundfreeze.SettleSale(tx, customer, "HKD", security.Symbol, settlement, now, settings.Recharge.SameDaySellWithdraw); err != nil {
+		if err := fundfreeze.SettleSale(tx, customer, "HKD", security.Symbol, settlement, now); err != nil {
 			return result, err
 		}
 		realizedProfit, realizedCost = &profit, &removed

@@ -197,7 +197,7 @@ func forceCloseAllPositions(tx *gorm.DB, customer *system.Customer, positions []
 		if aggregate {
 			netSettlement = roundMoney(netSettlement + settlement)
 			symbols = append(symbols, position.Symbol)
-		} else if err := fundfreeze.SettleSale(tx, customer, currency, position.Symbol, settlement, time.Unix(closedAt, 0), false); err != nil {
+		} else if err := fundfreeze.SettleSale(tx, customer, currency, position.Symbol, settlement, time.Unix(closedAt, 0)); err != nil {
 			return err
 		}
 		if hk {
@@ -242,7 +242,7 @@ func forceCloseAllPositions(tx *gorm.DB, customer *system.Customer, positions []
 			*remainingFee = roundMoney(*remainingFee - charged)
 		}
 		symbol := strings.Join(symbols, ",")
-		if err := fundfreeze.SettleSale(tx, customer, settlementCurrency, symbol, netSettlement, time.Unix(closedAt, 0), freeze); err != nil {
+		if err := fundfreeze.SettleSale(tx, customer, settlementCurrency, symbol, netSettlement, time.Unix(closedAt, 0)); err != nil {
 			return err
 		}
 		if settlementCurrency == "HKD" {

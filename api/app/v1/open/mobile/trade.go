@@ -499,7 +499,7 @@ func executeMobileOrderAt(tx *gorm.DB, customer *system.Customer, security syste
 		}
 		realized := roundMoney((amount-costRemoved)*positionbasis.Multiplier(position) - totalFee)
 		realizedProfit, realizedCost = &realized, &costRemoved
-		if err := fundfreeze.SettleSale(tx, customer, "CNY", security.Symbol, roundMoney(marginRemoved+realized), now, settings.Recharge.SameDaySellWithdraw); err != nil {
+		if err := fundfreeze.SettleSale(tx, customer, "CNY", security.Symbol, roundMoney(marginRemoved+realized), now); err != nil {
 			*rejection = err.Error()
 			return err
 		}

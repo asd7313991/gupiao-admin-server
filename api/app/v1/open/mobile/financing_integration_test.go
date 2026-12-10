@@ -57,6 +57,135 @@ func financingTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestSaleFundsReleaseModes(t *testing.T) {
+	for _, currency := range []string{"CNY", "HKD"} {
+		for _, mode := range []fundfreeze.ReleaseMode{fundfreeze.Anytime, fundfreeze.Weekdays, fundfreeze.Calendar} {
+			t.Run(currency+"-"+string(mode), func(t *testing.T) {
+				db := financingTestDB(t)
+				now := time.Date(2026, 9, 30, 11, 0, 0, 0, time.FixedZone("CST", 8*3600))
+				customer := system.Customer{Phone: "sale-modes", Balance: 1000, FrozenBalance: 30, HKDBalance: 800, HKDFrozenBalance: 40}
+				setting := system.AppSystemSetting{Config: fmt.Sprintf(`{"recharge":{"saleFundsReleaseMode":%q}}`, mode)}
+				for _, row := range []any{&customer, &setting} {
+					if err := db.Create(row).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := db.Transaction(func(tx *gorm.DB) error {
+					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+						return err
+					}
+					return fundfreeze.SettleSale(tx, &customer, currency, "sale", 200, now)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				check := func(released bool) {
+					t.Helper()
+					if err := db.First(&customer, customer.ID).Error; err != nil {
+						t.Fatal(err)
+					}
+					balance, frozen, otherBalance, otherFrozen := customer.Balance, customer.FrozenBalance, customer.HKDBalance, customer.HKDFrozenBalance
+					wantBalance, wantFrozen, wantOtherBalance, wantOtherFrozen := float64(1000), float64(230), float64(800), float64(40)
+					if currency == "HKD" {
+						balance, frozen, otherBalance, otherFrozen = customer.HKDBalance, customer.HKDFrozenBalance, customer.Balance, customer.FrozenBalance
+						wantBalance, wantFrozen, wantOtherBalance, wantOtherFrozen = 800, 240, 1000, 30
+					}
+					if released {
+						wantBalance, wantFrozen = wantBalance+200, wantFrozen-200
+					}
+					if balance != wantBalance || frozen != wantFrozen || otherBalance != wantOtherBalance || otherFrozen != wantOtherFrozen {
+						t.Fatalf("模式%s资金错误：%+v", mode, customer)
+					}
+				}
+				check(mode == fundfreeze.Anytime)
+				var freezes []system.CustomerSaleFreeze
+				if err := db.Find(&freezes).Error; err != nil {
+					t.Fatal(err)
+				}
+				if mode == fundfreeze.Anytime {
+					if len(freezes) != 0 {
+						t.Fatal("随时模式不应新增卖出冻结")
+					}
+					return
+				}
+				day := 1
+				if mode == fundfreeze.Calendar {
+					day = 8
+					if currency == "HKD" {
+						day = 2
+					}
+				}
+				due := time.Date(2026, 10, day, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+				if len(freezes) != 1 || freezes[0].SoldAt != now.Unix() || freezes[0].ReleaseAt != due.Unix() {
+					t.Fatalf("模式到期及成交时间错误：%+v", freezes)
+				}
+				if err := fundfreeze.ReleaseAllDue(db, due.Add(-time.Nanosecond)); err != nil {
+					t.Fatal(err)
+				}
+				check(false)
+				if err := fundfreeze.ReleaseAllDue(db, due); err != nil {
+					t.Fatal(err)
+				}
+				check(true)
+			})
+		}
+	}
+}
+
+func TestSaleFundsModeSwitchReschedulesPendingOnly(t *testing.T) {
+	db := financingTestDB(t)
+	now := time.Date(2026, 9, 30, 11, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	customer := system.Customer{Phone: "sale-switch", Balance: 1000, FrozenBalance: 30}
+	setting := system.AppSystemSetting{Config: `{"recharge":{"saleFundsReleaseMode":"calendar"}}`}
+	for _, row := range []any{&customer, &setting} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
+			return err
+		}
+		return fundfreeze.SettleSale(tx, &customer, "CNY", "switch", 200, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(balance, frozen float64, releaseDay int, released bool) {
+		t.Helper()
+		if err := db.First(&customer, customer.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		var freeze system.CustomerSaleFreeze
+		if err := db.First(&freeze).Error; err != nil {
+			t.Fatal(err)
+		}
+		if customer.Balance != balance || customer.FrozenBalance != frozen || (freeze.ReleasedAt != 0) != released {
+			t.Fatalf("切换模式资金或状态错误：%+v，%+v", customer, freeze)
+		}
+		if releaseDay != 0 && freeze.ReleaseAt != time.Date(2026, 10, releaseDay, 0, 0, 0, 0, time.FixedZone("CST", 8*3600)).Unix() {
+			t.Fatalf("未解冻资金应从原成交时间重算：%+v", freeze)
+		}
+	}
+	switchMode := func(mode fundfreeze.ReleaseMode, at time.Time) {
+		t.Helper()
+		if err := db.Model(&setting).Update("config", fmt.Sprintf(`{"recharge":{"saleFundsReleaseMode":%q}}`, mode)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := fundfreeze.ReleaseAllDue(db, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(1000, 230, 8, false)
+	switchMode(fundfreeze.Weekdays, now.Add(time.Minute))
+	check(1000, 230, 1, false)
+	octoberFirst := time.Date(2026, 10, 1, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	switchMode(fundfreeze.Calendar, octoberFirst)
+	check(1000, 230, 8, false)
+	switchMode(fundfreeze.Anytime, octoberFirst.Add(time.Minute))
+	check(1200, 30, 0, true)
+	switchMode(fundfreeze.Calendar, octoberFirst.Add(2*time.Minute))
+	check(1200, 30, 0, true)
+}
+
 func TestSaleFundsFreezeLifecycle(t *testing.T) {
 	for _, market := range []string{"A", "HK"} {
 		t.Run(market, func(t *testing.T) {
@@ -147,9 +276,23 @@ func TestSaleFundsFreezeLifecycle(t *testing.T) {
 			if err := db.Order("id").Find(&freezes).Error; err != nil {
 				t.Fatal(err)
 			}
-			releaseAt := time.Date(2026, 11, 21, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			releaseAt := time.Date(2026, 11, 23, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
 			if len(freezes) != 2 || freezes[0].Amount != 800 || freezes[1].Amount != 1200 || freezes[0].ReleaseAt != releaseAt.Unix() {
-				t.Fatalf("卖出冻结应为净回款，且周五卖出周六解冻：%+v", freezes)
+				t.Fatalf("卖出冻结应为净回款，且周五卖出下周一解冻：%+v", freezes)
+			}
+			weekend := releaseAt.AddDate(0, 0, -2)
+			if err := db.Model(&system.CustomerSaleFreeze{}).Where("customer_id = ?", customer.ID).Update("release_at", weekend.Unix()).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := fundfreeze.ReleaseAllDue(db, weekend); err != nil {
+				t.Fatal(err)
+			}
+			check(9000, baseFrozen+2000)
+			if err := db.Order("id").Find(&freezes).Error; err != nil {
+				t.Fatal(err)
+			}
+			if freezes[0].ReleaseAt != releaseAt.Unix() || freezes[0].ReleasedAt != 0 {
+				t.Fatalf("旧自然日到期记录应顺延至交易日且不释放：%+v", freezes)
 			}
 			if err := db.Transaction(func(tx *gorm.DB) error {
 				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
@@ -182,6 +325,9 @@ func TestSaleFreezePreservesExistingDebitBalance(t *testing.T) {
 	db := financingTestDB(t)
 	now := time.Date(2026, 11, 20, 11, 0, 0, 0, time.FixedZone("CST", 8*3600))
 	customer := system.Customer{Phone: "sale-existing-debit", Balance: -100, FrozenBalance: 30}
+	if err := db.Create(&system.AppSystemSetting{Config: `{"recharge":{"sameDaySellWithdraw":true}}`}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Create(&customer).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +335,7 @@ func TestSaleFreezePreservesExistingDebitBalance(t *testing.T) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
 			return err
 		}
-		return fundfreeze.SettleSale(tx, &customer, "CNY", "debit.SZ", 200, now, true)
+		return fundfreeze.SettleSale(tx, &customer, "CNY", "debit.SZ", 200, now)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -200,12 +346,70 @@ func TestSaleFreezePreservesExistingDebitBalance(t *testing.T) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&customer, customer.ID).Error; err != nil {
 			return err
 		}
-		return fundfreeze.ReleaseDue(tx, &customer, now.AddDate(0, 0, 1))
+		return fundfreeze.ReleaseDue(tx, &customer, now.AddDate(0, 0, 3))
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if customer.Balance != 100 || customer.FrozenBalance != 30 {
 		t.Fatalf("到期应原额转回且不重复消除历史欠款：%+v", customer)
+	}
+}
+
+func TestLegacySaleFreezeUsesMarketCalendar(t *testing.T) {
+	for _, currency := range []string{"CNY", "HKD"} {
+		t.Run(currency, func(t *testing.T) {
+			db := financingTestDB(t)
+			if err := db.Create(&system.AppSystemSetting{Config: `{"recharge":{"sameDaySellWithdraw":true}}`}).Error; err != nil {
+				t.Fatal(err)
+			}
+			customer := system.Customer{Phone: "legacy-holiday", Balance: 1000, FrozenBalance: 230, HKDBalance: 800, HKDFrozenBalance: 40}
+			if currency == "HKD" {
+				customer.FrozenBalance, customer.HKDFrozenBalance = 30, 240
+			}
+			if err := db.Create(&customer).Error; err != nil {
+				t.Fatal(err)
+			}
+			before := customer
+			oldAt := time.Date(2026, 2, 17, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			freeze := system.CustomerSaleFreeze{CustomerID: customer.ID, Currency: currency, Amount: 200, ReleaseAt: oldAt.Unix()}
+			if err := db.Create(&freeze).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := fundfreeze.ReleaseAllDue(db, oldAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&customer, customer.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if customer.Balance != before.Balance || customer.FrozenBalance != before.FrozenBalance ||
+				customer.HKDBalance != before.HKDBalance || customer.HKDFrozenBalance != before.HKDFrozenBalance {
+				t.Fatalf("休市日不能提前解冻旧记录：%+v", customer)
+			}
+			day := 24
+			if currency == "HKD" {
+				day = 20
+			}
+			wantAt := time.Date(2026, 2, day, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			if err := db.First(&freeze, freeze.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if freeze.ReleaseAt != wantAt.Unix() || freeze.ReleasedAt != 0 {
+				t.Fatalf("应按对应市场顺延：%+v", freeze)
+			}
+			if err := fundfreeze.ReleaseAllDue(db, wantAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&customer, customer.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if currency == "CNY" {
+				if customer.Balance != 1200 || customer.FrozenBalance != 30 || customer.HKDBalance != 800 || customer.HKDFrozenBalance != 40 {
+					t.Fatalf("人民币到期解冻错误：%+v", customer)
+				}
+			} else if customer.HKDBalance != 1000 || customer.HKDFrozenBalance != 40 || customer.Balance != 1000 || customer.FrozenBalance != 30 {
+				t.Fatalf("港币到期解冻错误：%+v", customer)
+			}
+		})
 	}
 }
 

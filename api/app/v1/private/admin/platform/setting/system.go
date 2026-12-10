@@ -18,6 +18,7 @@ import (
 	"api-server/db/pgdb"
 	"api-server/db/pgdb/system"
 	"api-server/util/customerservice"
+	"api-server/util/fundfreeze"
 )
 
 func GetSystemSetting(c *gin.Context) {
@@ -43,6 +44,10 @@ func SaveSystemSetting(c *gin.Context) {
 	content, err := json.Marshal(config)
 	if err != nil {
 		response.ReturnError(c, response.INVALID_ARGUMENT, "系统设置格式错误")
+		return
+	}
+	if _, err := fundfreeze.ParseSaleReleaseMode(string(content)); err != nil {
+		response.ReturnError(c, response.INVALID_ARGUMENT, err.Error())
 		return
 	}
 	if err := pgdb.GetClient().Transaction(func(tx *gorm.DB) error {

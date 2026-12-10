@@ -212,6 +212,7 @@ type CustomerSaleFreeze struct {
 	Currency   string  `json:"currency" gorm:"not null;size:3"`
 	Symbol     string  `json:"symbol"`
 	Amount     float64 `json:"amount"`
+	SoldAt     int64   `json:"sold_at" gorm:"not null;default:0"`
 	ReleaseAt  int64   `json:"release_at" gorm:"not null;index:idx_sale_freeze_due"`
 	ReleasedAt int64   `json:"released_at" gorm:"not null;default:0;index:idx_sale_freeze_due"`
 }

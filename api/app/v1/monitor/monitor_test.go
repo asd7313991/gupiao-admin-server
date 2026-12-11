@@ -32,7 +32,7 @@ func TestRequestKindAndSanitization(t *testing.T) {
 		ms           int64
 		want         string
 	}{
-		{200, 200, 2999, ""}, {200, 200, 3000, "slow"}, {200, 401, 1, "business"},
+		{200, 200, 2999, "success"}, {200, 200, 3000, "slow"}, {200, 401, 1, "business"},
 		{200, 500, 3000, "business"}, {502, 0, 1, "http"},
 	} {
 		if got := requestKind(tt.status, tt.code, tt.ms); got != tt.want {
@@ -74,18 +74,23 @@ func TestObserveBusinessErrorAndPanic(t *testing.T) {
 	router.Use(service.Observe(), gin.Recovery())
 	router.GET("/api/fail/:id", func(c *gin.Context) { response.ReturnError(c, response.UNAUTHENTICATED, "not saved") })
 	router.GET("/api/panic", func(c *gin.Context) { panic("test panic") })
+	router.GET("/api/normal", func(c *gin.Context) { response.ReturnData(c, gin.H{"ok": true}) })
 	router.GET(Prefix+"/ignore", func(c *gin.Context) { c.Status(503) })
-	for _, path := range []string{"/api/fail/private-value?password=hidden", "/api/panic", Prefix + "/ignore"} {
+	for _, path := range []string{"/api/fail/private-value?password=hidden", "/api/panic", "/api/normal", Prefix + "/ignore"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("X-Monitor-Session", testSession)
 		router.ServeHTTP(httptest.NewRecorder(), req)
 	}
-	if len(service.queue) != 2 {
-		t.Fatalf("want 2 monitored requests, got %d", len(service.queue))
+	if len(service.queue) != 3 {
+		t.Fatalf("want 3 monitored requests, got %d", len(service.queue))
 	}
 	first, second := <-service.queue, <-service.queue
 	if first.BusinessCode != 401 || first.Path != "/api/fail/:id" || first.SessionID != testSession || second.HTTPStatus != 500 {
 		t.Fatalf("incorrect observations: %+v %+v", first, second)
+	}
+	normal := <-service.queue
+	if normal.Kind != "success" || normal.HTTPStatus != 200 || normal.DurationMS < 0 {
+		t.Fatalf("normal request missing response time: %+v", normal)
 	}
 	for i := 0; i < cap(service.queue); i++ {
 		service.enqueue(first)

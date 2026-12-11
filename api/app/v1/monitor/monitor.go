@@ -222,9 +222,6 @@ func (s *Service) Observe() gin.HandlerFunc {
 		duration := time.Since(start).Milliseconds()
 		status, code := c.Writer.Status(), c.GetInt("monitor_business_code")
 		kind := requestKind(status, code, duration)
-		if kind == "" {
-			return
-		}
 		row := s.base(c)
 		row.OccurredAt, row.DurationMS = start.Unix(), duration
 		row.Kind = kind
@@ -251,7 +248,7 @@ func requestKind(status, code int, duration int64) string {
 	if duration >= SlowMS {
 		return "slow"
 	}
-	return ""
+	return "success"
 }
 
 func validIdentifier(value string) string {

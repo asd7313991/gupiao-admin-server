@@ -164,11 +164,21 @@ A股日历沿用2026年范围，港股维护2026/2027年；未维护年份明确
 
 ### 访问与异常监控
 
-- `POST /api/v1/open/monitor/events`：公开但限流，最大16KB，每批1至10条。请求体 `{"events":[...]}`；每条含UUID v4格式的 `event_id`、`session_id`，客户端秒时间戳 `occurred_at`，`kind`（`http`、`business`、`timeout`、`network`、`protocol`、`slow`、`foreground`、`background`、`network_online`、`network_offline`），以及 `path`、`page`、`method`、`http_status`、`business_code`、`duration_ms`、`trace_id`、`cf_ray`、可选 `customer_id`。只接受有界合法字段，忽略额外字段；路径再次脱敏，不保存原始业务消息或正文。事件ID去重。`customer_id` 仅在与当前有效会员令牌一致时关联，否则记为未验证。
+行为扩展：`POST /open/monitor/events` 另支持 `kind=behavior`，必填固定白名单 `action`、毫秒时间 `occurred_at_ms`（其整除1000须等于 `occurred_at`），不允许附带HTTP码、业务码或耗时。例如 `page.market`、`page.trade`、`trade.buy`、`trade.submit`、`service.open`、`withdraw.submit`；任意文本或未知行为代码返回400。路径继续脱敏，不接收/记录输入值或操作金额。提交行为仅是意图，不能据此认定业务成功。
+
+请求列表新增 `category=behavior`、`action` 精确筛选；行为分类按发生秒、毫秒、ID倒序。记录增加 `action`、派生 `action_label`、`occurred_at_ms`、`last_before_offline`、`offline_session_id`。会话列表增加可空 `last_behavior` 对象（同一请求记录结构），当前在线为最近行为、不高亮，已离线为该在线时段最后已收到的行为。高亮不受分页/筛选影响，按会话与验证身份、在线时段发生时间计算；首次渲染可早于心跳最多3秒，不能占用前一时段事件。缓存补报后可能更新，设备时钟偏差/身份失效/丢失事件会影响还原，不宣称最后真实操作。
+
+部署行为扩展前须运行现有 `--migrate`，新增 `monitor_requests.action`、`occurred_at_ms` 及组合索引，再同步后端和前后台；以下旧正常请求格式仍兼容。
+
+请求记录现包含正常访问及耗时：`kind=success` 表示无业务错误且耗时<3000ms的正常请求，`slow` 表示≥3000ms成功请求，错误优先归入对应异常类型。客户端 `success` 上报须HTTP 2xx、业务码为0或200且耗时<3000ms。`duration_ms` 在 `server` 来源为服务端处理时间，`client` 为客户端等待时间（显式fetch计至响应头），单位均为毫秒。监控接口自身排除。
+
+请求列表支持可选 `category=success|slow|error|lifecycle`，分别筛选正常、慢请求、全部异常（HTTP/业务/超时/网络/格式）及生命周期事件；不传表示全部，非法分类返回参数错误。分类与原 `kind`、`source`、用户、IP等条件取交集。沿用现有表结构，无需为本次扩展增加字段；30天保留与有界缓冲不变，全量采集会增加写入量。
+
+- `POST /api/v1/open/monitor/events`：公开但限流，最大16KB，每批1至10条。请求体 `{"events":[...]}`；每条含UUID v4格式的 `event_id`、`session_id`，客户端秒时间戳 `occurred_at`，`kind`（`success`、`http`、`business`、`timeout`、`network`、`protocol`、`slow`、`foreground`、`background`、`network_online`、`network_offline`），以及 `path`、`page`、`method`、`http_status`、`business_code`、`duration_ms`、`trace_id`、`cf_ray`、可选 `customer_id`。只接受有界合法字段，忽略额外字段；路径再次脱敏，不保存原始业务消息或正文。事件ID去重。`customer_id` 仅在与当前有效会员令牌一致时关联，否则记为未验证。
 - `POST /api/v1/open/monitor/heartbeat`：请求体 `{"session_id":"UUID v4","foreground":true}`；登录令牌可选，服务端验证后关联会员。返回 `server_time`；30秒心跳、90秒无心跳推定离线，切后台发送一次状态后暂停周期心跳。相同随机会话并发上报序列化，超时重连建立新在线时段。
 - `GET /api/v1/private/admin/platform/monitor/requests`、`GET /api/v1/private/admin/platform/monitor/sessions`：仅平台超级管理员可读，返回 `{"list":[],"total":0,"server_time":0}`。通用参数 `start`/`end`（秒时间戳，最多最近30天，默认最近24小时）、`page`（默认1）、`page_size`（默认20，最多100）、`ip`、`session_id`、`customer_id`；请求列表另支持 `source`、`kind`、`trace_id`，会话列表另支持 `state=online|background|offline`。
 - 请求列表含接收/发生时间、来源、类型、IP及直接连接IP、IP来源、设备、接口模板、HTTP/业务码、耗时、请求ID和CF-Ray；会话列表含上线、最后心跳、推定离线及最近切后台/回前台时间。来源为 `client` 的字段是诊断上报，不是可信交易审计；机型仅由User-Agent尽力识别。IP代理信任须显式配置 `MONITOR_TRUSTED_PROXIES`，否则只记录直接连接IP。
-- 业务错误沿用现有响应封装；监控数据库失败返回HTTP 503并记录日志，不冒充上报成功。服务端异步记录API异常及≥3000ms慢请求，队列满/写入失败会告警并可能丢失记录，不影响原请求结果。前端有界缓存诊断，恢复后补报；不能保证完全失联时即时可见，也不替代边缘代理日志。数据30天自动清理，需先迁移并同步更新前后端。
+- 业务错误沿用现有响应封装；监控数据库失败返回HTTP 503并记录日志，不冒充上报成功。服务端异步记录API正常请求、异常及≥3000ms慢请求，队列满/写入失败会告警并可能丢失记录，不影响原请求结果。前端有界缓存诊断，恢复后补报；不能保证完全失联时即时可见，也不替代边缘代理日志。数据30天自动清理，需先迁移并同步更新前后端。
 
 ### 请求格式
 - Content-Type: `application/json`

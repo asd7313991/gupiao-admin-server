@@ -22,6 +22,8 @@ type clientEvent struct {
 	SessionID    string `json:"session_id"`
 	CustomerID   uint   `json:"customer_id"`
 	OccurredAt   int64  `json:"occurred_at"`
+	OccurredAtMS int64  `json:"occurred_at_ms"`
+	Action       string `json:"action"`
 	Kind         string `json:"kind"`
 	Path         string `json:"path"`
 	Page         string `json:"page"`
@@ -64,6 +66,13 @@ func validEvent(event clientEvent, now int64) bool {
 		return false
 	}
 	switch event.Kind {
+	case "behavior":
+		_, known := behaviorLabels[event.Action]
+		return known && event.OccurredAtMS/1000 == event.OccurredAt &&
+			event.HTTPStatus == 0 && event.BusinessCode == 0 && event.DurationMS == 0
+	case "success":
+		return event.HTTPStatus >= 200 && event.HTTPStatus < 300 &&
+			(event.BusinessCode == 0 || event.BusinessCode == 200) && event.DurationMS < SlowMS
 	case "http":
 		return event.HTTPStatus >= 300
 	case "business":
@@ -105,6 +114,9 @@ func (s *Service) Events(c *gin.Context) {
 		row := s.base(c)
 		row.Source, row.Kind, row.EventID = "client", event.Kind, &event.EventID
 		row.SessionID, row.OccurredAt = event.SessionID, event.OccurredAt
+		if event.Kind == "behavior" {
+			row.Action, row.OccurredAtMS = event.Action, event.OccurredAtMS
+		}
 		if event.CustomerID == customer {
 			row.CustomerID = customer
 		}
@@ -260,7 +272,23 @@ func (s *Service) list(c *gin.Context, sessions bool) {
 		query = query.Where("customer_id = ?", id)
 	}
 	if !sessions {
-		for _, key := range []string{"kind", "source", "trace_id"} {
+		switch c.Query("category") {
+		case "":
+		case "success":
+			query = query.Where("kind = ?", "success")
+		case "slow":
+			query = query.Where("kind = ?", "slow")
+		case "error":
+			query = query.Where("kind IN ?", []string{"http", "business", "timeout", "network", "protocol"})
+		case "lifecycle":
+			query = query.Where("kind IN ?", []string{"foreground", "background", "network_online", "network_offline"})
+		case "behavior":
+			query = query.Where("kind = ?", "behavior")
+		default:
+			invalid(c)
+			return
+		}
+		for _, key := range []string{"kind", "source", "trace_id", "action"} {
 			if value := c.Query(key); value != "" {
 				if len(value) > 64 {
 					invalid(c)
@@ -289,7 +317,12 @@ func (s *Service) list(c *gin.Context, sessions bool) {
 		fail(c, err)
 		return
 	}
-	query = query.Order("id DESC").Offset((page - 1) * size).Limit(size)
+	if !sessions && (c.Query("category") == "behavior" || c.Query("kind") == "behavior") {
+		query = query.Order("occurred_at DESC, occurred_at_ms DESC, id DESC")
+	} else {
+		query = query.Order("id DESC")
+	}
+	query = query.Offset((page - 1) * size).Limit(size)
 	if sessions {
 		rows := []system.MonitorSession{}
 		if err := query.Find(&rows).Error; err != nil {
@@ -301,11 +334,19 @@ func (s *Service) list(c *gin.Context, sessions bool) {
 				rows[i].OfflineAt = rows[i].LastSeen + OfflineSeconds
 			}
 		}
+		if err := annotateSessions(s.db().WithContext(ctx), rows, now); err != nil {
+			fail(c, err)
+			return
+		}
 		response.ReturnData(c, gin.H{"list": rows, "total": total, "server_time": now})
 		return
 	}
 	rows := []system.MonitorRequest{}
 	if err := query.Find(&rows).Error; err != nil {
+		fail(c, err)
+		return
+	}
+	if err := annotateRequests(s.db().WithContext(ctx), rows, now); err != nil {
 		fail(c, err)
 		return
 	}

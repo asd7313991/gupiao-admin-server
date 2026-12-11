@@ -130,6 +130,7 @@ func processData(data interface{}) interface{} {
 }
 
 func ReturnErrorWithData(c *gin.Context, data responseData, result interface{}) {
+	c.Set("monitor_business_code", data.Code)
 	data.Timestamp = time.Now().Unix()
 	data.TraceID = getTraceID(c)
 	data.Data = processData(result)
@@ -163,6 +164,7 @@ func ReturnDataWithTotal(c *gin.Context, count int, result interface{}) {
 
 // ResponseError 错误响应
 func ReturnError(c *gin.Context, data responseData, description string) {
+	c.Set("monitor_business_code", data.Code)
 	data.Timestamp = time.Now().Unix()
 	data.TraceID = getTraceID(c)
 	data.Message = func() string {

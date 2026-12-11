@@ -6,6 +6,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"api-server/api/app"
+	"api-server/api/app/v1/monitor"
 	"api-server/api/middleware"
 	"api-server/config"
 	httplog "api-server/util/log"
@@ -29,7 +30,7 @@ func InitApi() *gin.Engine {
 	}
 
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	router.Use(gin.Logger(), monitor.Default().Observe(), gin.Recovery())
 	router.SetTrustedProxies(nil)
 
 	if config.EnableRateLimit {

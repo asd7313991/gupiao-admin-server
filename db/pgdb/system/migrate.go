@@ -45,6 +45,8 @@ func migrateTable(db *gorm.DB) error {
 		&FinanceRecharge{},
 		&FinanceWithdrawal{},
 		&CustomerDevice{},
+		&MonitorRequest{},
+		&MonitorSession{},
 		&TradePosition{},
 		&PositionSettlementReview{},
 		&PositionBasisConversion{},

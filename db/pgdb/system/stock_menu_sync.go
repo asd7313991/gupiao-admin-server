@@ -71,6 +71,7 @@ func syncStockAdminMenus(tx *gorm.DB) error {
 		{"SystemUser", "admin", "/system/admin/index", "管理员列表", "", "System", 1},
 		{"SystemRole", "role", "/system/role/index", "角色管理", "", "System", 2},
 		{"SystemMenu", "menu", "/system/menu/index", "菜单管理", "", "System", 3},
+		{"SystemMonitor", "monitor", "/system/monitor/index", "访问与异常监控", "", "System", 4},
 	}
 
 	menuIDs := make(map[string]uint, len(definitions))

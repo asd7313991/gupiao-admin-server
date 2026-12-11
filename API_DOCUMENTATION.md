@@ -162,6 +162,14 @@
 需迁移 `customer_sale_freezes` 新增 `sold_at`，旧记录优先使用有效创建时间，不能使用时按原到期日期兼容推算。
 A股日历沿用2026年范围，港股维护2026/2027年；未维护年份明确报错，不按工作日猜测放行。
 
+### 访问与异常监控
+
+- `POST /api/v1/open/monitor/events`：公开但限流，最大16KB，每批1至10条。请求体 `{"events":[...]}`；每条含UUID v4格式的 `event_id`、`session_id`，客户端秒时间戳 `occurred_at`，`kind`（`http`、`business`、`timeout`、`network`、`protocol`、`slow`、`foreground`、`background`、`network_online`、`network_offline`），以及 `path`、`page`、`method`、`http_status`、`business_code`、`duration_ms`、`trace_id`、`cf_ray`、可选 `customer_id`。只接受有界合法字段，忽略额外字段；路径再次脱敏，不保存原始业务消息或正文。事件ID去重。`customer_id` 仅在与当前有效会员令牌一致时关联，否则记为未验证。
+- `POST /api/v1/open/monitor/heartbeat`：请求体 `{"session_id":"UUID v4","foreground":true}`；登录令牌可选，服务端验证后关联会员。返回 `server_time`；30秒心跳、90秒无心跳推定离线，切后台发送一次状态后暂停周期心跳。相同随机会话并发上报序列化，超时重连建立新在线时段。
+- `GET /api/v1/private/admin/platform/monitor/requests`、`GET /api/v1/private/admin/platform/monitor/sessions`：仅平台超级管理员可读，返回 `{"list":[],"total":0,"server_time":0}`。通用参数 `start`/`end`（秒时间戳，最多最近30天，默认最近24小时）、`page`（默认1）、`page_size`（默认20，最多100）、`ip`、`session_id`、`customer_id`；请求列表另支持 `source`、`kind`、`trace_id`，会话列表另支持 `state=online|background|offline`。
+- 请求列表含接收/发生时间、来源、类型、IP及直接连接IP、IP来源、设备、接口模板、HTTP/业务码、耗时、请求ID和CF-Ray；会话列表含上线、最后心跳、推定离线及最近切后台/回前台时间。来源为 `client` 的字段是诊断上报，不是可信交易审计；机型仅由User-Agent尽力识别。IP代理信任须显式配置 `MONITOR_TRUSTED_PROXIES`，否则只记录直接连接IP。
+- 业务错误沿用现有响应封装；监控数据库失败返回HTTP 503并记录日志，不冒充上报成功。服务端异步记录API异常及≥3000ms慢请求，队列满/写入失败会告警并可能丢失记录，不影响原请求结果。前端有界缓存诊断，恢复后补报；不能保证完全失联时即时可见，也不替代边缘代理日志。数据30天自动清理，需先迁移并同步更新前后端。
+
 ### 请求格式
 - Content-Type: `application/json`
 - 字符编码: `UTF-8`

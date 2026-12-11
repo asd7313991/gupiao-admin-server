@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"api-server/api/app/v1/monitor"
 	"github.com/gin-gonic/gin"
 
 	"api-server/api/app/v1/private/admin/platform/customer"
@@ -27,6 +28,9 @@ func RegisterRoutes(admin *gin.RouterGroup) {
 
 	registerSystemRoutes(admin.Group("/system"))
 	registerPlatformRoutes(admin.Group("/platform"))
+	monitorGroup := admin.Group("/platform/monitor", middleware.TokenVerify, middleware.SuperAdminVerify)
+	monitorGroup.GET("/requests", monitor.Default().ListRequests)
+	monitorGroup.GET("/sessions", monitor.Default().ListSessions)
 }
 
 func registerSystemRoutes(group *gin.RouterGroup) {
